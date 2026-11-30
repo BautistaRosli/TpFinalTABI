@@ -83,7 +83,7 @@ growth = ((total_latest / total_first) - 1) * 100 if total_first else None
 
 metric_1, metric_2, metric_3, metric_4 = st.columns(4)
 metric_1.metric(f"Empleo total ({latest_year})", f"{total_latest:,.0f}")
-metric_2.metric("Salario mediano", money(latest["salario_anual_mediano"].median()))
+metric_2.metric("Mediana salarial entre ocupaciones", money(latest["salario_anual_mediano"].median()))
 metric_3.metric("Ocupaciones", f"{latest['codigo_ocupacion'].nunique():,}")
 metric_4.metric("Variación del empleo", "—" if growth is None else f"{growth:+.1f}%", delta_color="normal")
 
@@ -96,6 +96,37 @@ with right:
     salary = filtered.groupby("anio", as_index=False)["salario_anual_mediano"].median()
     st.subheader("Salario mediano por año")
     st.plotly_chart(px.line(salary, x="anio", y="salario_anual_mediano", markers=True, labels={"anio": "Año", "salario_anual_mediano": "US$"}), use_container_width=True)
+
+st.subheader("Evolución por grupo ocupacional")
+st.caption("Cada pestaña muestra el empleo, el salario mediano y las ocupaciones incluidas en el grupo.")
+group_names = sorted(filtered["grupo_ocupacional"].dropna().unique())
+group_tabs = st.tabs(group_names)
+for tab, group_name in zip(group_tabs, group_names):
+    with tab:
+        group_data = filtered[filtered["grupo_ocupacional"] == group_name]
+        group_left, group_right = st.columns(2)
+        with group_left:
+            group_employment = group_data.groupby("anio", as_index=False)["empleo_total"].sum()
+            st.markdown("**Empleo IT por año**")
+            st.plotly_chart(
+                px.line(group_employment, x="anio", y="empleo_total", markers=True,
+                        labels={"anio": "Año", "empleo_total": "Empleo"}),
+                use_container_width=True,
+                key=f"employment_{group_name}",
+            )
+        with group_right:
+            group_salary = group_data.groupby("anio", as_index=False)["salario_anual_mediano"].median()
+            st.markdown("**Salario mediano por año**")
+            st.plotly_chart(
+                px.line(group_salary, x="anio", y="salario_anual_mediano", markers=True,
+                        labels={"anio": "Año", "salario_anual_mediano": "US$"}),
+                use_container_width=True,
+                key=f"salary_{group_name}",
+            )
+        with st.expander(f"Ver ocupaciones de {group_name}", expanded=True):
+            group_occupations = group_data[["codigo_ocupacion", "nombre_ocupacion", "nivel_exposicion"]].drop_duplicates().sort_values("codigo_ocupacion").copy()
+            group_occupations.columns = ["Código SOC", "Ocupación", "Exposición IA"]
+            st.dataframe(group_occupations, use_container_width=True, hide_index=True)
 
 st.subheader("Exposición a IA y evolución del empleo")
 scatter = filtered.groupby(["codigo_ocupacion", "nombre_ocupacion", "grupo_ocupacional", "nivel_exposicion", "puntaje_exposicion_ia"], as_index=False).agg(empleo_total=("empleo_total", "mean"), salario_anual_mediano=("salario_anual_mediano", "mean"))

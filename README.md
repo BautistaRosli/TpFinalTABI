@@ -61,6 +61,12 @@ python src/etl.py --init-db
 python src/etl.py
 ```
 
+Después de cambiar reglas de extracción, se puede reconstruir todo el modelo con:
+
+```powershell
+python src/etl.py --full-refresh
+```
+
 El `.py` se conecta al MySQL publicado por Docker mediante `MYSQL_HOST`, `MYSQL_PORT`, `MYSQL_USER` y `MYSQL_PASSWORD` del archivo `.env`.
 
 También se puede indicar otra carpeta o un rango de años:
@@ -70,6 +76,26 @@ python src/etl.py --input-dir C:\datos\oesm --years 2017-2025
 ```
 
 El proceso es idempotente: vuelve a cargar las mismas claves naturales mediante `INSERT ... ON DUPLICATE KEY UPDATE`.
+
+El filtro de ocupaciones usa códigos SOC detallados definidos para el TP. Se excluyen las filas jerárquicas `major`, `minor` y `broad`, porque sus valores ya contienen la suma de ocupaciones detalladas y producirían doble conteo.
+
+Para 2017 se utiliza específicamente la lista SOC solicitada para el trabajo: `11-3021`, `15-1111`, `15-1121`, `15-1122`, `15-1131`–`15-1134`, `15-1141`–`15-1143`, `15-1151`, `15-1152`, `15-1199`, `15-2031`, `17-2061`, `43-9011` y `49-2011`.
+
+Para 2018 se utiliza la misma lista y se agrega `43-9021` — Data Entry Keyers. El código escrito como `15-ค199` se interpreta como `15-1199`, que es el código SOC válido para `Computer Occupations, All Other`.
+
+Para 2019 se utiliza la lista IT específica del trabajo, incluyendo `15-1299`, `15-2031`, `15-2098`, `17-2061`, `43-9021`, `49-2011` y `51-9161`.
+
+Para 2020 se utiliza la misma lista específica de 19 códigos SOC que en 2019.
+
+Para 2021 se utiliza la lista SOC específica del trabajo, incluyendo `15-1242`, `15-1243`, `15-1255`, `15-2051` y los códigos de soporte, hardware, captura de datos y reparación indicados.
+
+Para 2022 se utiliza la misma lista específica de 22 códigos SOC que en 2021.
+
+Para 2023 se utiliza la misma lista específica de 22 códigos SOC que en 2021 y 2022.
+
+Para 2024 se utiliza la misma lista específica de 22 códigos SOC que en 2021–2023.
+
+Para 2025 se utiliza la misma lista específica de 22 códigos SOC que en 2021–2024.
 
 ## Clasificación IA
 

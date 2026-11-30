@@ -26,6 +26,40 @@ IT_RULES = {
     "Soporte técnico": r"computer support|help desk|user support|technical support|computer user",
     "Gestión IT": r"information technology manager|computer and information systems manager|systems analyst",
 }
+IT_SOC_CODES = {
+    # SOC 2010: occupations IT y datos seleccionadas para el TP.
+    "11-3021", "15-1111", "15-1121", "15-1122",
+    "15-1131", "15-1132", "15-1133", "15-1134",
+    "15-1141", "15-1142", "15-1143", "15-1151", "15-1152",
+    # SOC 2018 en adelante.
+    "15-1211", "15-1212", "15-1221", "15-1231", "15-1232",
+    "15-1241", "15-1242", "15-1243", "15-1244", "15-1245",
+    "15-1251", "15-1252", "15-1253", "15-1254", "15-1256", "15-1257", "15-1259",
+    "15-2041", "15-2051", "15-2098",
+}
+IT_SOC_CODES_2017 = {
+    "11-3021", "15-1111", "15-1121", "15-1122", "15-1131", "15-1132",
+    "15-1133", "15-1134", "15-1141", "15-1142", "15-1143", "15-1151",
+    "15-1152", "15-1199", "17-2061", "43-9011", "49-2011", "15-2031",
+}
+IT_SOC_CODES_2018 = {
+    "11-3021", "15-1111", "15-1121", "15-1122", "15-1131", "15-1132",
+    "15-1133", "15-1134", "15-1141", "15-1142", "15-1143", "15-1151",
+    "15-1152", "15-1199", "15-2031", "17-2061", "43-9011", "49-2011",
+    "43-9021",
+}
+IT_SOC_CODES_2019 = {
+    "11-3021", "15-1211", "15-1212", "15-1221", "15-1231", "15-1232",
+    "15-1241", "15-1244", "15-1245", "15-1251", "15-1256", "15-1257",
+    "15-1299", "15-2031", "15-2098", "17-2061", "43-9021", "49-2011",
+    "51-9161",
+}
+IT_SOC_CODES_2021 = {
+    "11-3021", "15-1211", "15-1212", "15-1221", "15-1231", "15-1232",
+    "15-1241", "15-1242", "15-1243", "15-1244", "15-1251", "15-1252",
+    "15-1253", "15-1254", "15-1255", "15-1299", "15-2031", "15-2051",
+    "17-2061", "43-9021", "49-2011", "51-9161",
+}
 
 
 def clean_col(name: object) -> str:
@@ -125,7 +159,25 @@ def read_oesm(path: Path, year: int) -> pd.DataFrame:
         if not national_from_states and "NAICS" in df.columns:
             naics = df["NAICS"].astype(str).str.replace(".0", "", regex=False).str.strip()
             df = df[naics == "000000"].copy()
-    df = df[df["OCC_TITLE"].map(lambda value: any(re.search(pattern, str(value), re.I) for pattern in IT_RULES.values()))].copy()
+    # Los XLSX nacionales incluyen filas de nivel major/minor/broad y detailed.
+    # Solo se conservan ocupaciones detalladas para no sumar un total y sus
+    # componentes al mismo tiempo.
+    if "O_GROUP" in df.columns:
+        detailed = df["O_GROUP"].astype(str).str.strip().str.lower().eq("detailed")
+        if detailed.any():
+            df = df[detailed].copy()
+    df["OCC_CODE"] = df["OCC_CODE"].astype(str).str.strip()
+    if year == 2017:
+        allowed_codes = IT_SOC_CODES_2017
+    elif year == 2018:
+        allowed_codes = IT_SOC_CODES_2018
+    elif year in {2019, 2020}:
+        allowed_codes = IT_SOC_CODES_2019
+    elif year in {2021, 2022, 2023, 2024, 2025}:
+        allowed_codes = IT_SOC_CODES_2021
+    else:
+        allowed_codes = IT_SOC_CODES
+    df = df[df["OCC_CODE"].isin(allowed_codes)].copy()
     if national_from_states:
         df["TOT_EMP_NUM"] = pd.to_numeric(df["TOT_EMP"].map(as_number), errors="coerce").fillna(0)
         group_cols = ["OCC_CODE", "OCC_TITLE", "O_GROUP"]
@@ -179,6 +231,16 @@ def scalar(cursor, query, params):
     return row[0] if row else None
 
 
+def reset_dw(conn):
+    cur = conn.cursor()
+    cur.execute("SET FOREIGN_KEY_CHECKS=0")
+    for table in ["fact_empleo_salarial", "dim_ocupacion", "dim_fuente", "dim_tiempo", "dim_geografia", "dim_clasificacion_ia"]:
+        cur.execute(f"TRUNCATE TABLE {table}")
+    cur.execute("SET FOREIGN_KEY_CHECKS=1")
+    conn.commit()
+    cur.close()
+
+
 def load_data(conn, frames: list[tuple[int, Path, pd.DataFrame]], ai_map: dict):
     cur = conn.cursor()
     geo_key = scalar(cur, "SELECT geografia_key FROM dim_geografia WHERE pais=%s AND estado=%s AND nivel_geografico=%s", ("Estados Unidos", "Nacional", "Nacional"))
@@ -225,27 +287,35 @@ def main():
     parser.add_argument("--input-dir", type=Path, default=DEFAULT_INPUT)
     parser.add_argument("--years", help="Ejemplo: 2017-2025 o 2020,2021")
     parser.add_argument("--init-db", action="store_true")
+    parser.add_argument("--full-refresh", action="store_true", help="Vacía dimensiones y hechos antes de recargar")
     args = parser.parse_args()
     conn = connect()
     if args.init_db:
         init_db(conn)
         print("Esquema creado correctamente.")
+    if args.full_refresh:
+        reset_dw(conn)
+        print("Modelo dimensional reiniciado.")
     files = find_oesm_files(args.input_dir, parse_years(args.years))
     if not files:
         if args.init_db:
             conn.close()
             return
         raise FileNotFoundError(f"No se encontraron XLSX OESM en {args.input_dir}")
-    frames = [(year, path, read_oesm(path, year)) for year, path in files]
     ai_path = args.input_dir / "ai-exposure-categories.xlsx"
     if not ai_path.exists():
         ai_path = args.input_dir / "data" / "input" / "ai-exposure-categories.xlsx"
     if not ai_path.exists():
         ai_path = args.input_dir / "data" / "input" / "ia_exposure.csv"
     ai_map = read_ai_file(ai_path) if ai_path.exists() else {}
-    load_data(conn, frames, ai_map)
+    total_rows = 0
+    for year, path in files:
+        frame = read_oesm(path, year)
+        load_data(conn, [(year, path, frame)], ai_map)
+        total_rows += len(frame)
+        print(f"Cargado {year}: {len(frame)} registros.", flush=True)
     conn.close()
-    print(f"Carga finalizada: {len(frames)} archivos, {sum(len(x[2]) for x in frames)} registros filtrados.")
+    print(f"Carga finalizada: {len(files)} archivos, {total_rows} registros filtrados.")
 
 
 if __name__ == "__main__":
