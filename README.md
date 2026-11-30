@@ -11,6 +11,8 @@ TpFinalTABI/
   sql/01_schema.sql            # base, dimensiones, hechos y vistas
   src/etl.py                   # extracción, transformación y carga
   docker-compose.yml           # MySQL y phpMyAdmin
+  app.py                       # Dashboard Streamlit
+  Dockerfile.dashboard         # Imagen del dashboard
   requirements.txt
   .env.example
 ```
@@ -35,6 +37,14 @@ docker compose ps
 ```
 
 MySQL queda publicado solo en `127.0.0.1:3307` y phpMyAdmin en [http://localhost:8081](http://localhost:8081). Las credenciales se leen desde `.env`.
+
+Para levantar también la interfaz:
+
+```powershell
+docker compose up -d --build dashboard
+```
+
+El dashboard queda disponible en [http://localhost:8501](http://localhost:8501). Incluye filtros por año, grupo ocupacional, ocupación y exposición a IA, además de evolución del empleo, salarios, dispersión IA-empleo y detalle tabular.
 
 4. Activar el entorno virtual e instalar dependencias si todavía no se hizo:
 
