@@ -1,6 +1,7 @@
 # ETL dimensional: empleo IT y exposición a IA
 
 Pipeline en Python para cargar archivos OESM de BLS y una clasificación opcional de exposición a IA en un modelo dimensional MySQL.
+Tambien incluye phpmyadmin para ver la base de datos desde una interfaz, se accede desde http://localhost:8081/[http://localhost:8081/] despues de levantar el docker compose.
 
 ## Estructura
 
