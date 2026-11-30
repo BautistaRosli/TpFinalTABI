@@ -1,138 +1,130 @@
-"""Dashboard Streamlit para explorar el modelo dimensional del TP."""
+"""Dashboard de la serie FRED IHLIDXUSTPSOFTDEVE."""
 from __future__ import annotations
 
-import os
+from pathlib import Path
 
 import pandas as pd
 import plotly.express as px
 import streamlit as st
-import mysql.connector
 from dotenv import load_dotenv
 
-load_dotenv()
-st.set_page_config(page_title="Evolución del empleo IT", page_icon="💻", layout="wide")
+ROOT = Path(__file__).resolve().parent
+load_dotenv(ROOT / ".env")
+SERIES_ID = "IHLIDXUSTPSOFTDEVE"
+
+st.set_page_config(page_title="Software Job Postings", page_icon="◈", layout="wide", initial_sidebar_state="expanded")
+
+st.markdown("""
+<style>
+    .stApp, [data-testid="stAppViewContainer"] { background: #f5f7fb !important; color: #172033 !important; }
+    .stApp p, .stApp label, .stApp h1, .stApp h2, .stApp h3, .stApp h4 { color: #172033; }
+    [data-testid="stSidebar"] { background: #111827; }
+    [data-testid="stSidebar"] * { color: #e5e7eb; }
+    [data-testid="stSidebar"] p, [data-testid="stSidebar"] label, [data-testid="stSidebar"] h1,
+    [data-testid="stSidebar"] h2, [data-testid="stSidebar"] h3, [data-testid="stSidebar"] h4,
+    [data-testid="stSidebar"] [data-testid="stCaptionContainer"] { color: #e5e7eb !important; }
+    [data-testid="stSidebar"] input { color: #172033 !important; background: #ffffff !important; }
+    .hero { background: linear-gradient(120deg, #13233f 0%, #1d4f68 52%, #4b7f68 100%); color: white; padding: 2rem 2.2rem; border-radius: 20px; margin-bottom: 1.2rem; }
+    .hero h1 { color: #ffffff !important; font-size: 2.25rem; letter-spacing: -0.04em; margin: 0 0 .45rem; }
+    .hero p { color: #dbeafe !important; margin: 0; font-size: 1.02rem; }
+    div[data-testid="stMetric"] { background: #ffffff !important; border: 1px solid #e5eaf2; padding: 1rem 1.1rem; border-radius: 14px; box-shadow: 0 4px 18px rgba(24,39,75,.05); }
+    div[data-testid="stMetric"] * { color: #172033 !important; }
+    div[data-testid="stMetricLabel"] p { color: #667085 !important; }
+    .source-note { color: #667085; font-size: .86rem; margin-top: .35rem; }
+</style>
+""", unsafe_allow_html=True)
 
 
 @st.cache_data(ttl=300)
-def load_data() -> pd.DataFrame:
-    conn = mysql.connector.connect(
-        host=os.getenv("MYSQL_HOST", "127.0.0.1"),
-        port=int(os.getenv("MYSQL_PORT", "3307")),
-        user=os.getenv("MYSQL_USER", "tabi_etl"),
-        password=os.getenv("MYSQL_PASSWORD", ""),
-        database=os.getenv("MYSQL_DATABASE", "tp_final_tabi"),
-    )
-    query = """
-        SELECT anio, codigo_ocupacion, nombre_ocupacion, grupo_ocupacional,
-               nivel_exposicion, relacion_ia, puntaje_exposicion_ia,
-               empleo_total, salario_anual_medio, salario_anual_mediano,
-               pais, estado
-        FROM vw_evolucion_empleo_it
-    """
-    try:
-        return pd.read_sql(query, conn)
-    finally:
-        conn.close()
+def load_fred_series() -> pd.DataFrame:
+    path = ROOT / "data" / "input" / f"{SERIES_ID}.csv"
+    frame = pd.read_csv(path, parse_dates=["observation_date"])
+    frame = frame.rename(columns={"observation_date": "fecha", SERIES_ID: "indice_publicaciones"})
+    frame = frame[frame["fecha"].dt.year.between(2020, 2025)].copy()
+    frame["periodo"] = frame["fecha"].dt.to_period("M").astype(str)
+    frame["anio"] = frame["fecha"].dt.year
+    frame["sector"] = "Software Development"
+    frame["geografia"] = "United States"
+    frame["fuente"] = f"FRED · {SERIES_ID}"
+    return frame.sort_values("fecha")
 
 
-def money(value) -> str:
-    return "—" if pd.isna(value) else f"US$ {value:,.0f}"
+def style_chart(fig):
+    fig.update_layout(template="plotly_white", paper_bgcolor="#ffffff", plot_bgcolor="#ffffff",
+                      font=dict(color="#172033", family="Arial, sans-serif"), margin=dict(t=55, l=10, r=10, b=10))
+    fig.update_xaxes(showgrid=True, gridcolor="#e5eaf2", zeroline=False, tickfont=dict(color="#475467"), title_font=dict(color="#172033"))
+    fig.update_yaxes(showgrid=True, gridcolor="#e5eaf2", zeroline=False, tickfont=dict(color="#475467"), title_font=dict(color="#172033"))
+    return fig
 
 
-st.title("Evolución del empleo IT frente al auge de la IA")
-st.caption("Exploración del modelo dimensional cargado en MySQL")
-
-try:
-    data = load_data()
-except Exception as exc:
-    st.error("No se pudo conectar a MySQL.")
-    st.code(str(exc))
-    st.info("Verificá que Docker esté activo con `docker compose up -d`.")
-    st.stop()
-
+data = load_fred_series()
 if data.empty:
-    st.warning("La base no tiene datos cargados. Ejecutá `python src/etl.py`.")
+    st.error(f"No hay observaciones de {SERIES_ID} entre 2020 y 2025.")
     st.stop()
 
-data["anio"] = data["anio"].astype(int)
-data["empleo_total"] = pd.to_numeric(data["empleo_total"], errors="coerce")
-data["salario_anual_mediano"] = pd.to_numeric(data["salario_anual_mediano"], errors="coerce")
+st.markdown("""
+<div class="hero">
+  <h1>Software Development Job Postings</h1>
+  <p>Índice de publicaciones de empleo en Indeed para desarrollo de software en Estados Unidos.</p>
+</div>
+""", unsafe_allow_html=True)
 
 with st.sidebar:
-    st.header("Filtros")
-    years = st.multiselect("Año", sorted(data["anio"].unique()), default=sorted(data["anio"].unique()))
-    groups = st.multiselect("Grupo ocupacional", sorted(data["grupo_ocupacional"].dropna().unique()), default=sorted(data["grupo_ocupacional"].dropna().unique()))
-    levels = st.multiselect("Exposición a IA", sorted(data["nivel_exposicion"].dropna().unique()), default=sorted(data["nivel_exposicion"].dropna().unique()))
-    occupations = st.multiselect("Ocupación", sorted(data["nombre_ocupacion"].dropna().unique()))
+    st.header("Explorar la serie")
+    st.caption(f"Fuente: FRED · {SERIES_ID}")
+    st.caption("Cobertura: febrero de 2020 a diciembre de 2025")
+    min_date = data["fecha"].min().date()
+    max_date = data["fecha"].max().date()
+    date_range = st.date_input("Período", (min_date, max_date), min_value=min_date, max_value=max_date)
+    if isinstance(date_range, tuple) and len(date_range) == 2:
+        start_date, end_date = date_range
+    else:
+        start_date, end_date = min_date, max_date
+    st.markdown("**Dimensiones disponibles**")
+    st.caption("Sector: Software Development")
+    st.caption("Geografía: United States")
+    st.caption("Fuente: Indeed vía FRED")
 
-filtered = data[data["anio"].isin(years) & data["grupo_ocupacional"].isin(groups) & data["nivel_exposicion"].isin(levels)]
-if occupations:
-    filtered = filtered[filtered["nombre_ocupacion"].isin(occupations)]
-
+filtered = data[data["fecha"].dt.date.between(start_date, end_date)].copy()
 if filtered.empty:
-    st.warning("No hay registros para los filtros seleccionados.")
+    st.warning("No hay observaciones para el período seleccionado.")
     st.stop()
 
-latest_year = filtered["anio"].max()
-latest = filtered[filtered["anio"] == latest_year]
-first_year = filtered["anio"].min()
-first = filtered[filtered["anio"] == first_year]
-total_latest = latest["empleo_total"].sum()
-total_first = first["empleo_total"].sum()
-growth = ((total_latest / total_first) - 1) * 100 if total_first else None
+first_value = filtered.iloc[0]["indice_publicaciones"]
+last_value = filtered.iloc[-1]["indice_publicaciones"]
+change = ((last_value / first_value) - 1) * 100 if first_value else float("nan")
+annual = filtered.groupby("anio", as_index=False)["indice_publicaciones"].mean()
+monthly = filtered.groupby("periodo", as_index=False)["indice_publicaciones"].mean()
 
-metric_1, metric_2, metric_3, metric_4 = st.columns(4)
-metric_1.metric(f"Empleo total ({latest_year})", f"{total_latest:,.0f}")
-metric_2.metric("Mediana salarial entre ocupaciones", money(latest["salario_anual_mediano"].median()))
-metric_3.metric("Ocupaciones", f"{latest['codigo_ocupacion'].nunique():,}")
-metric_4.metric("Variación del empleo", "—" if growth is None else f"{growth:+.1f}%", delta_color="normal")
+m1, m2, m3, m4 = st.columns(4)
+m1.metric("Índice actual", f"{last_value:,.1f}")
+m2.metric("Promedio del período", f"{filtered['indice_publicaciones'].mean():,.1f}")
+m3.metric("Variación del período", f"{change:+.1f}%")
+m4.metric("Observaciones", f"{len(filtered):,}")
+
+st.markdown("<div class=\"source-note\">La serie es un índice de publicaciones, no un conteo absoluto de avisos. La base histórica de FRED es 100 en la primera observación.</div>", unsafe_allow_html=True)
 
 left, right = st.columns(2)
 with left:
-    employment = filtered.groupby("anio", as_index=False)["empleo_total"].sum()
-    st.subheader("Empleo IT por año")
-    st.plotly_chart(px.line(employment, x="anio", y="empleo_total", markers=True, labels={"anio": "Año", "empleo_total": "Empleo"}), use_container_width=True)
+    fig = px.area(monthly, x="periodo", y="indice_publicaciones", markers=True,
+                  labels={"periodo": "Mes", "indice_publicaciones": "Índice"})
+    fig.update_traces(line_color="#1d6f8a", fillcolor="rgba(29,111,138,.18)")
+    fig.update_layout(title="Evolución mensual del índice", hovermode="x unified")
+    st.plotly_chart(style_chart(fig), use_container_width=True)
 with right:
-    salary = filtered.groupby("anio", as_index=False)["salario_anual_mediano"].median()
-    st.subheader("Salario mediano por año")
-    st.plotly_chart(px.line(salary, x="anio", y="salario_anual_mediano", markers=True, labels={"anio": "Año", "salario_anual_mediano": "US$"}), use_container_width=True)
+    fig = px.bar(annual, x="anio", y="indice_publicaciones", text_auto=".1f",
+                 labels={"anio": "Año", "indice_publicaciones": "Índice promedio"})
+    fig.update_traces(marker_color="#d2764e")
+    fig.update_layout(title="Índice promedio por año", hovermode="x unified")
+    st.plotly_chart(style_chart(fig), use_container_width=True)
 
-st.subheader("Evolución por grupo ocupacional")
-st.caption("Cada pestaña muestra el empleo, el salario mediano y las ocupaciones incluidas en el grupo.")
-group_names = sorted(filtered["grupo_ocupacional"].dropna().unique())
-group_tabs = st.tabs(group_names)
-for tab, group_name in zip(group_tabs, group_names):
-    with tab:
-        group_data = filtered[filtered["grupo_ocupacional"] == group_name]
-        group_left, group_right = st.columns(2)
-        with group_left:
-            group_employment = group_data.groupby("anio", as_index=False)["empleo_total"].sum()
-            st.markdown("**Empleo IT por año**")
-            st.plotly_chart(
-                px.line(group_employment, x="anio", y="empleo_total", markers=True,
-                        labels={"anio": "Año", "empleo_total": "Empleo"}),
-                use_container_width=True,
-                key=f"employment_{group_name}",
-            )
-        with group_right:
-            group_salary = group_data.groupby("anio", as_index=False)["salario_anual_mediano"].median()
-            st.markdown("**Salario mediano por año**")
-            st.plotly_chart(
-                px.line(group_salary, x="anio", y="salario_anual_mediano", markers=True,
-                        labels={"anio": "Año", "salario_anual_mediano": "US$"}),
-                use_container_width=True,
-                key=f"salary_{group_name}",
-            )
-        with st.expander(f"Ver ocupaciones de {group_name}", expanded=True):
-            group_occupations = group_data[["codigo_ocupacion", "nombre_ocupacion", "nivel_exposicion"]].drop_duplicates().sort_values("codigo_ocupacion").copy()
-            group_occupations.columns = ["Código SOC", "Ocupación", "Exposición IA"]
-            st.dataframe(group_occupations, use_container_width=True, hide_index=True)
+st.subheader("Serie diaria")
+fig = px.line(filtered, x="fecha", y="indice_publicaciones",
+              labels={"fecha": "Fecha", "indice_publicaciones": "Índice de publicaciones"})
+fig.update_traces(line_color="#6b5b95", line_width=1.8)
+fig.update_layout(title="Observaciones diarias de FRED", hovermode="x unified")
+st.plotly_chart(style_chart(fig), use_container_width=True)
 
-st.subheader("Exposición a IA y evolución del empleo")
-scatter = filtered.groupby(["codigo_ocupacion", "nombre_ocupacion", "grupo_ocupacional", "nivel_exposicion", "puntaje_exposicion_ia"], as_index=False).agg(empleo_total=("empleo_total", "mean"), salario_anual_mediano=("salario_anual_mediano", "mean"))
-st.plotly_chart(px.scatter(scatter, x="puntaje_exposicion_ia", y="empleo_total", color="grupo_ocupacional", symbol="nivel_exposicion", hover_name="nombre_ocupacion", size="salario_anual_mediano", labels={"puntaje_exposicion_ia": "Puntaje de exposición IA", "empleo_total": "Empleo promedio"}), use_container_width=True)
-
-st.subheader(f"Detalle de ocupaciones ({latest_year})")
-detail = latest[["codigo_ocupacion", "nombre_ocupacion", "grupo_ocupacional", "nivel_exposicion", "empleo_total", "salario_anual_mediano"]].sort_values("empleo_total", ascending=False).copy()
-detail.columns = ["Código SOC", "Ocupación", "Grupo", "Exposición IA", "Empleo", "Salario mediano"]
+st.subheader("Detalle de la serie")
+detail = filtered[["fecha", "indice_publicaciones", "sector", "geografia", "fuente"]].sort_values("fecha", ascending=False)
 st.dataframe(detail, use_container_width=True, hide_index=True)

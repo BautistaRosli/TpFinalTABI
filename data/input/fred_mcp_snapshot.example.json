@@ -1,0 +1,15 @@
+{
+  "series": [
+    {
+      "series_id": "ID_DEVUELTO_POR_FRED_MCP",
+      "title": "Employment or wage series selected through FRED MCP",
+      "units": "Number",
+      "frequency": "Monthly",
+      "seasonal_adjustment": "Seasonally Adjusted",
+      "observations": [
+        {"date": "2025-01-01", "value": "123.4"},
+        {"date": "2025-02-01", "value": "124.1"}
+      ]
+    }
+  ]
+}

@@ -1,0 +1,25 @@
+fecha,nombre_ocupacion,familia_it,seniority,grupo_sector,area_metro,ofertas_publicadas,salario_mediano
+2025-01-01,Software Developer,Desarrollo y software,Mid,Servicios profesionales,New York,180,118000
+2025-01-01,Data Scientist,Datos e IA,Senior,Servicios profesionales,San Francisco,120,146000
+2025-01-01,Security Analyst,Ciberseguridad,Mid,Finanzas,New York,75,112000
+2025-01-01,Cloud Engineer,Infraestructura y redes,Senior,Tecnología,Seattle,95,139000
+2025-02-01,Software Developer,Desarrollo y software,Mid,Servicios profesionales,New York,195,120000
+2025-02-01,Data Scientist,Datos e IA,Senior,Servicios profesionales,San Francisco,130,148000
+2025-02-01,Security Analyst,Ciberseguridad,Mid,Finanzas,New York,82,114000
+2025-02-01,Cloud Engineer,Infraestructura y redes,Senior,Tecnología,Seattle,108,141000
+2025-03-01,Software Developer,Desarrollo y software,Mid,Servicios profesionales,New York,210,121000
+2025-03-01,Data Scientist,Datos e IA,Senior,Servicios profesionales,San Francisco,142,150000
+2025-03-01,Security Analyst,Ciberseguridad,Mid,Finanzas,New York,90,116000
+2025-03-01,Cloud Engineer,Infraestructura y redes,Senior,Tecnología,Seattle,122,143000
+2025-04-01,Software Developer,Desarrollo y software,Mid,Servicios profesionales,New York,225,123000
+2025-04-01,Data Scientist,Datos e IA,Senior,Servicios profesionales,San Francisco,151,152000
+2025-04-01,Security Analyst,Ciberseguridad,Mid,Finanzas,New York,96,117000
+2025-04-01,Cloud Engineer,Infraestructura y redes,Senior,Tecnología,Seattle,135,145000
+2025-05-01,Software Developer,Desarrollo y software,Mid,Servicios profesionales,New York,240,124000
+2025-05-01,Data Scientist,Datos e IA,Senior,Servicios profesionales,San Francisco,160,154000
+2025-05-01,Security Analyst,Ciberseguridad,Mid,Finanzas,New York,104,119000
+2025-05-01,Cloud Engineer,Infraestructura y redes,Senior,Tecnología,Seattle,149,147000
+2025-06-01,Software Developer,Desarrollo y software,Mid,Servicios profesionales,New York,260,126000
+2025-06-01,Data Scientist,Datos e IA,Senior,Servicios profesionales,San Francisco,172,156000
+2025-06-01,Security Analyst,Ciberseguridad,Mid,Finanzas,New York,112,121000
+2025-06-01,Cloud Engineer,Infraestructura y redes,Senior,Tecnología,Seattle,164,149000
