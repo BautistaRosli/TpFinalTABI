@@ -163,6 +163,10 @@ def init_db(conn):
     cursor = conn.cursor()
     for statement in re.split(r";\s*(?:\r?\n|$)", sql):
         statement = statement.strip()
+        # La conexión ya selecciona MYSQL_DATABASE. CREATE DATABASE y USE
+        # requieren privilegios globales y no son necesarios para el ETL.
+        if statement.upper().startswith("CREATE DATABASE") or statement.upper().startswith("USE "):
+            continue
         if statement and not statement.startswith("--"):
             cursor.execute(statement)
     conn.commit()
