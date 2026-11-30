@@ -118,9 +118,12 @@ Para reconstruir el esquema desde cero, detener los servicios y eliminar
 
 ```powershell
 docker compose down
-docker volume rm tpfinaltabi_mysql_data
+docker volume rm tpfinaltabi_fred_mysql_data
 docker compose up -d --build
 ```
 
 Si el nombre del volumen difiere, usar `docker volume ls` y eliminar el que
 termine en `_mysql_data`.
+
+Este Compose usa el nombre de proyecto `tpfinaltabi_fred`, por lo que sus
+contenedores, red y volumen quedan aislados de otra branch del proyecto.
