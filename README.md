@@ -9,6 +9,7 @@ TpFinalTABI/
   data/input/                  # archivos alternativos; el TP ya incluye los XLSX en la raíz
   sql/01_schema.sql            # base, dimensiones, hechos y vistas
   src/etl.py                   # extracción, transformación y carga
+  docker-compose.yml           # MySQL y phpMyAdmin
   requirements.txt
   .env.example
 ```
@@ -25,13 +26,31 @@ py -m venv .venv
 pip install -r requirements.txt
 ```
 
-3. Crear una base MySQL y configurar las variables de conexión. Se puede copiar `.env.example` como `.env`.
-4. Ejecutar:
+3. Levantar MySQL y phpMyAdmin:
+
+```powershell
+docker compose up -d
+docker compose ps
+```
+
+MySQL queda publicado solo en `127.0.0.1:3307` y phpMyAdmin en [http://localhost:8081](http://localhost:8081). Las credenciales se leen desde `.env`.
+
+4. Activar el entorno virtual e instalar dependencias si todavía no se hizo:
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+```
+
+5. Crear o verificar el esquema desde Python y ejecutar el ETL:
 
 ```powershell
 python src/etl.py --init-db
 python src/etl.py
 ```
+
+El `.py` se conecta al MySQL publicado por Docker mediante `MYSQL_HOST`, `MYSQL_PORT`, `MYSQL_USER` y `MYSQL_PASSWORD` del archivo `.env`.
 
 También se puede indicar otra carpeta o un rango de años:
 
