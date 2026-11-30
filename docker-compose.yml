@@ -31,5 +31,22 @@ services:
     ports:
       - "127.0.0.1:8081:80"
 
+  dashboard:
+    build:
+      context: .
+      dockerfile: Dockerfile.dashboard
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+    environment:
+      MYSQL_HOST: mysql
+      MYSQL_PORT: 3306
+      MYSQL_DATABASE: ${MYSQL_DATABASE:?Definí MYSQL_DATABASE en .env}
+      MYSQL_USER: ${MYSQL_USER:?Definí MYSQL_USER en .env}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?Definí MYSQL_PASSWORD en .env}
+    ports:
+      - "127.0.0.1:8501:8501"
+
 volumes:
   mysql_data:
