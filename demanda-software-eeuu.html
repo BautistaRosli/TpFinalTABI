@@ -1,0 +1,49 @@
+<section id="demanda-software-eeuu" data-viz-composition>
+  <script type="application/json" data-viz-chart>
+    {
+      "charts": [
+        {
+          "id": "empleo-observado",
+          "title": "Empleo observado: desarrolladores de software",
+          "description": "Promedios anuales de personas empleadas en EE. UU., en miles. Fuente: BLS Current Population Survey; 2023–2025.",
+          "spec": {
+            "type": "line",
+            "x": "year",
+            "y": "employed",
+            "xLabel": "Año",
+            "yLabel": "Personas empleadas (miles)",
+            "showValues": true,
+            "startAtZero": true,
+            "valueFormat": {"style": "decimal", "maximumFractionDigits": 0}
+          },
+          "columns": ["year", "employed"],
+          "rows": [[2023, 2134], [2024, 2077], [2025, 2254]]
+        },
+        {
+          "id": "proyeccion-bls",
+          "title": "Proyección de empleo: desarrolladores",
+          "description": "Proyección BLS vigente para 2025–2035, en miles. No es una serie mensual de vacantes: es crecimiento esperado del empleo.",
+          "spec": {
+            "type": "line",
+            "x": "year",
+            "y": "employed",
+            "xLabel": "Año",
+            "yLabel": "Personas empleadas (miles)",
+            "showValues": true,
+            "startAtZero": true,
+            "valueFormat": {"style": "decimal", "maximumFractionDigits": 0}
+          },
+          "columns": ["year", "employed"],
+          "rows": [[2025, 1717.8], [2035, 1892.6]]
+        }
+      ]
+    }
+  </script>
+  <div data-viz-container></div>
+</section>
+<script type="module">
+  import { mountChart } from "https://persistent.oaistatic.com/plugins/visualize/charts/1.8.1/element.js";
+  const root = document.getElementById("demanda-software-eeuu");
+  const config = JSON.parse(root.querySelector("[data-viz-chart]").textContent);
+  mountChart(root.querySelector("[data-viz-container]"), config);
+</script>

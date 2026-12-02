@@ -95,6 +95,7 @@ last_value = filtered.iloc[-1]["indice_publicaciones"]
 change = ((last_value / first_value) - 1) * 100 if first_value else float("nan")
 annual = filtered.groupby("anio", as_index=False)["indice_publicaciones"].mean()
 monthly = filtered.groupby("periodo", as_index=False)["indice_publicaciones"].mean()
+monthly["periodo_fecha"] = pd.to_datetime(monthly["periodo"] + "-01")
 
 m1, m2, m3, m4 = st.columns(4)
 m1.metric("Índice actual", f"{last_value:,.1f}")
@@ -106,10 +107,22 @@ st.markdown("<div class=\"source-note\">La serie es un índice de publicaciones,
 
 left, right = st.columns(2)
 with left:
-    fig = px.area(monthly, x="periodo", y="indice_publicaciones", markers=True,
-                  labels={"periodo": "Mes", "indice_publicaciones": "Índice"})
+    fig = px.area(monthly, x="periodo_fecha", y="indice_publicaciones", markers=True,
+                  labels={"periodo_fecha": "Mes", "indice_publicaciones": "Índice"})
     fig.update_traces(line_color="#1d6f8a", fillcolor="rgba(29,111,138,.18)")
     fig.update_layout(title="Evolución mensual del índice", hovermode="x unified")
+    fig.add_vrect(
+        x0=pd.Timestamp("2020-03-11"),
+        x1=pd.Timestamp("2022-01-31"),
+        fillcolor="#d2764e",
+        opacity=0.16,
+        line_width=1.5,
+        line_dash="dash",
+        line_color="#a65332",
+        annotation_text="COVID",
+        annotation_position="top left",
+        annotation_font_color="#8b3d25",
+    )
     st.plotly_chart(style_chart(fig), use_container_width=True)
 with right:
     fig = px.bar(annual, x="anio", y="indice_publicaciones", text_auto=".1f",

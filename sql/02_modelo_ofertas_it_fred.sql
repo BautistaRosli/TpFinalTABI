@@ -1,5 +1,5 @@
 -- Modelo dimensional para ofertas IT y contexto laboral de FRED/MCP.
--- Compatible con MySQL 8.0+. El grano de los hechos está documentado en README_FRED.md.
+-- Compatible con MySQL 8.0+.
 
 CREATE DATABASE IF NOT EXISTS tp_final_tabi CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 USE tp_final_tabi;
@@ -12,9 +12,7 @@ CREATE TABLE IF NOT EXISTS dim_tiempo (
   mes TINYINT NOT NULL,
   nombre_mes VARCHAR(12) NOT NULL,
   semana_anio TINYINT NULL,
-  es_fin_de_mes BOOLEAN NOT NULL DEFAULT FALSE,
-  CONSTRAINT ck_tiempo_mes CHECK (mes BETWEEN 1 AND 12),
-  CONSTRAINT ck_tiempo_trimestre CHECK (trimestre BETWEEN 1 AND 4)
+  es_fin_de_mes BOOLEAN NOT NULL DEFAULT FALSE
 );
 
 CREATE TABLE IF NOT EXISTS dim_sector (
