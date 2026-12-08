@@ -77,25 +77,11 @@ python src/etl.py --input-dir C:\datos\oesm --years 2017-2025
 
 El proceso es idempotente: vuelve a cargar las mismas claves naturales mediante `INSERT ... ON DUPLICATE KEY UPDATE`.
 
-El filtro de ocupaciones usa códigos SOC detallados definidos para el TP. Se excluyen las filas jerárquicas `major`, `minor` y `broad`, porque sus valores ya contienen la suma de ocupaciones detalladas y producirían doble conteo.
+El filtro de ocupaciones BLS toma únicamente el grupo SOC 15 (*Computer and Mathematical Occupations*): se cargan las filas detalladas cuyo `OCC_CODE` comienza con `15-`. También se excluyen las filas jerárquicas `major`, `minor` y `broad`, porque sus valores ya contienen la suma de ocupaciones detalladas y producirían doble conteo.
 
-Para 2017 se utiliza específicamente la lista SOC solicitada para el trabajo: `11-3021`, `15-1111`, `15-1121`, `15-1122`, `15-1131`–`15-1134`, `15-1141`–`15-1143`, `15-1151`, `15-1152`, `15-1199`, `15-2031`, `17-2061`, `43-9011` y `49-2011`.
+Esta regla reemplaza las listas SOC anuales y deja fuera las ocupaciones de otros sectores, por ejemplo `11-3021` (gerencia de sistemas), `17-2061` (ingeniería de hardware), `43-9011`/`43-9021` (operadores y captura de datos), `49-2011` (reparación de equipos) y `51-9161` (operadores CNC). El código escrito como `15-ค199` se interpreta como `15-1199`, que es el código SOC válido para `Computer Occupations, All Other`.
 
-Para 2018 se utiliza la misma lista y se agrega `43-9021` — Data Entry Keyers. El código escrito como `15-ค199` se interpreta como `15-1199`, que es el código SOC válido para `Computer Occupations, All Other`.
-
-Para 2019 se utiliza la lista IT específica del trabajo, incluyendo `15-1299`, `15-2031`, `15-2098`, `17-2061`, `43-9021`, `49-2011` y `51-9161`.
-
-Para 2020 se utiliza la misma lista específica de 19 códigos SOC que en 2019.
-
-Para 2021 se utiliza la lista SOC específica del trabajo, incluyendo `15-1242`, `15-1243`, `15-1255`, `15-2051` y los códigos de soporte, hardware, captura de datos y reparación indicados.
-
-Para 2022 se utiliza la misma lista específica de 22 códigos SOC que en 2021.
-
-Para 2023 se utiliza la misma lista específica de 22 códigos SOC que en 2021 y 2022.
-
-Para 2024 se utiliza la misma lista específica de 22 códigos SOC que en 2021–2023.
-
-Para 2025 se utiliza la misma lista específica de 22 códigos SOC que en 2021–2024.
+Los archivos de Stack Overflow (`results{año}.csv`) se cargan completos: todas las filas de encuestados entran al hecho `fact_so_respuesta`, sin filtrar por rol ni por industria. Así se conserva la muestra completa para comparar roles IT con otros perfiles y con la población encuestada.
 
 ## Clasificación IA
 
@@ -116,14 +102,53 @@ Una fila de `fact_empleo_salarial` representa una ocupación, año, geografía y
 
 ## Tablas principales
 
-- `dim_tiempo`
-- `dim_ocupacion`
+- `dim_tiempo` (incluye `fase_mercado` y `hito_macro` para anotar el contexto macroeconómico)
+- `dim_ocupacion` (incluye grupo SOC, versión SOC y banderas de ocupación IT)
 - `dim_clasificacion_ia`
-- `dim_geografia`
-- `dim_fuente`
-- `fact_empleo_salarial`
+- `dim_geografia` (incluye `region` para agrupar países)
+- `dim_fuente` (distingue fuente `Oficial` de `Encuesta`)
+- `fact_empleo_salarial` (BLS; empleo, percentiles salariales y marca de estimación 2017)
 
 No se utiliza `Bridge_Ocupacion_IA`: la clasificación IA es una relación 1 a 1 con la ocupación y se guarda mediante `clasificacion_ia_key` en `dim_ocupacion`.
+
+### Modelo para Stack Overflow (`results{año}.csv`)
+
+El hecho de encuesta se mantiene separado del empleo formal:
+
+- `dim_educacion`: nivel educativo normalizado, orden, si es grado completo y si es posgrado.
+- `dim_experiencia`: rango de años de experiencia y nivel de seniority (Junior, Semi-senior, Senior, Staff/Lead, Principal, Experto).
+- `dim_especialidad`: especialización técnica (Frontend, Backend, Full-stack, Datos e IA, DevOps/SRE, Ciberseguridad, etc.).
+- `dim_rol_so`: rol detallado normalizado entre ediciones, con banderas de rol técnico y de gestión.
+- `dim_industria`: industria declarada y macro-sector (Tecnología, Finanzas, Salud, Educación, etc.).
+- `dim_tecnologia`: lenguaje, base de datos y plataforma principal declarada por el encuestado.
+- `fact_so_respuesta`: un registro por encuestado y edición, con salario en USD, banda de empresa, modalidad de trabajo, tipo de empleo y uso/sentimiento/amenaza percibida de IA.
+
+Vistas de análisis:
+
+- `vw_so_respuestas`: encuesta enriquecida con todas las dimensiones.
+- `vw_so_cobertura_anual`: cobertura, salarios válidos y porcentaje de uso de IA por año.
+- `vw_so_mediana_rol_anio`: conteo, salario medio, mediano, P25 y P75 por rol y año.
+- `vw_evolucion_empleo_it`: serie BLS con contexto macro y percentiles salariales.
+
+### Reglas de normalización de Stack Overflow
+
+- Los layouts de columnas se declaran explícitamente por año; no se asume que los esquemas sean iguales. En 2025, por ejemplo, `YearsCodePro` no existe y se usa `WorkExp` como aproximación de experiencia profesional.
+- `ConvertedCompYearly` se toma como salario anual en USD. Se conserva el valor bruto y se genera `salario_usd_anual_limpio`; se marcan como outlier los valores fuera de `[1.000, 1.000.000]` USD y se excluyen de las medianas de las vistas.
+- El seniority se deriva de los años de experiencia: `0-1`, `2-4`, `5-9`, `10-14`, `15-19` y `20+`.
+- La educación se homologa a categorías comparables (secundario, universitario incompleto, grado, máster, posgrado/doctorado, otro).
+- `DevType` se normaliza a roles estables y a una especialización para permitir comparaciones entre 2023, 2024 y 2025.
+- El uso de IA se deriva de `AISelect`; el sentimiento de `AISent`; la amenaza percibida de `AIThreat` ( disponible desde 2024).
+- Los conteos de encuestados nunca se suman con `empleo_total` del BLS: son poblaciones y unidades de medida distintas.
+- En este repositorio están disponibles `results2023.csv`, `results2024.csv` y `results2025.csv`. El ETL ya declara layouts para 2017-2022, pero esos archivos deben agregarse y validarse; en 2017-2018 el salario nativo no se convierte a USD porque requeriría una tabla de tipos de cambio.
+
+### Comandos útiles
+
+```powershell
+python src/etl.py --full-refresh          # reconstruye todo el modelo
+python src/etl.py --skip-so               # solo BLS
+python src/etl.py --skip-oesm             # solo Stack Overflow
+python src/etl.py --years 2023-2025       # limita ambas fuentes
+```
 
 ## Nota sobre 2017
 
