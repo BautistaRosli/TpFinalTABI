@@ -27,6 +27,34 @@ ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_INPUT = ROOT
 
 # ---------------------------------------------------------------------
+# Carga de CPI-U para ajuste salarial a dólares de 2025
+# ---------------------------------------------------------------------
+CPI_DATA = {
+    2017: (245.120, 2.1),
+    2018: (251.107, 2.4),
+    2019: (255.657, 1.8),
+    2020: (258.811, 1.2),
+    2021: (270.970, 4.7),
+    2022: (292.655, 8.0),
+    2023: (304.702, 4.1),
+    2024: (313.689, 2.9),
+    2025: (321.943, 2.6),
+}
+
+
+def load_cpi_data(cursor):
+    """Carga los datos de CPI-U en dim_tiempo. Idempotente: ON DUPLICATE KEY UPDATE."""
+    for anio, (cpi_prom, inflacion) in CPI_DATA.items():
+        cursor.execute(
+            "INSERT INTO dim_tiempo(tiempo_key,anio,decada,periodo_tipo,cpi_u_avg,inflacion_anual_pct) "
+            "VALUES (%s,%s,%s,'Historico',%s,%s) "
+            "ON DUPLICATE KEY UPDATE cpi_u_avg=VALUES(cpi_u_avg), "
+            "inflacion_anual_pct=VALUES(inflacion_anual_pct)",
+            (anio, anio, (anio // 10) * 10, cpi_prom, inflacion),
+        )
+
+
+# ---------------------------------------------------------------------
 # BLS OESM
 # ---------------------------------------------------------------------
 # nivel_exposicion -> (orden, relacion, descripcion)
@@ -232,9 +260,7 @@ SO_YEAR_LAYOUTS = {
         "orgsize": "OrgSize", "icpm": "ICorPM", "aiselect": "AISelect",
         "aisent": "AISent", "aithreat": "AIThreat", "languages": "LanguageHaveWorkedWith",
         "databases": "DatabaseHaveWorkedWith", "platforms": "PlatformHaveWorkedWith",
-    },
-}
-
+    },}
 EDUCATION_SEED = [
     ("Sin dato", "Sin dato", 99, 0, 0),
     ("Primario o menor", "Básica", 0, 0, 0),
@@ -1444,6 +1470,9 @@ def main():
     seed_static_dimensions(conn.cursor())
     conn.commit()
     print("Dimensiones estáticas sembradas.", flush=True)
+
+    load_cpi_data(conn.cursor())
+    print("Datos CPI-U cargados.", flush=True)
 
     total_oesm = 0
     if not args.skip_oesm:

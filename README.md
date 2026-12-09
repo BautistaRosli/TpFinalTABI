@@ -139,7 +139,7 @@ Vistas de análisis:
 - `DevType` se normaliza a roles estables y a una especialización para permitir comparaciones entre 2023, 2024 y 2025.
 - El uso de IA se deriva de `AISelect`; el sentimiento de `AISent`; la amenaza percibida de `AIThreat` ( disponible desde 2024).
 - Los conteos de encuestados nunca se suman con `empleo_total` del BLS: son poblaciones y unidades de medida distintas.
-- En este repositorio están disponibles `results2023.csv`, `results2024.csv` y `results2025.csv`. El ETL ya declara layouts para 2017-2022, pero esos archivos deben agregarse y validarse; en 2017-2018 el salario nativo no se convierte a USD porque requeriría una tabla de tipos de cambio.
+- En este repositorio están disponibles `results2017.csv` a `results2025.csv`. En 2017-2018 el salario nativo no se convierte a USD porque requeriría una tabla de tipos de cambio; por eso la serie salarial de Stack Overflow comienza en 2019. Las preguntas de uso de IA se relevan desde 2023.
 
 ### Comandos útiles
 
@@ -150,6 +150,26 @@ python src/etl.py --skip-oesm             # solo Stack Overflow
 python src/etl.py --years 2023-2025       # limita ambas fuentes
 ```
 
+## Dashboard comparativo por fuente
+
+`app.py` consulta las vistas `vw_evolucion_empleo_it` (BLS) y `vw_so_respuestas` (Stack Overflow) con `@st.cache_data`. Cada visualización actual tiene su par por fuente:
+
+- Empleo IT por año (BLS) y encuestados IT por año (Stack Overflow).
+- Salario mediano por año (BLS) y salario mediano declarado (Stack Overflow).
+- Por grupo ocupacional: empleo y salario BLS junto a encuestados y salario SO.
+- Dispersión de exposición a IA y empleo (BLS) junto a uso declarado de IA y encuestados por rol (SO).
+- Detalle del último año: ocupaciones BLS y roles SO.
+
+Reglas de la comparación:
+
+- El filtro de año se aplica a ambas fuentes. El filtro de grupo ocupacional se aplica al BLS y se homologa en SO a partir de la especialidad declarada (`Frontend`, `Backend`, `Datos e IA`, `DevOps / SRE`, etc.).
+- Los filtros de exposición a IA y de ocupación son específicos del BLS: Stack Overflow no mide exposición ocupacional ni usa los mismos códigos SOC.
+- Los gráficos SO muestran únicamente perfiles homologados a los grupos IT seleccionados. El hecho `fact_so_respuesta` conserva todas las filas de la encuesta, pero los perfiles sin equivalente IT no se mezclan con las cifras del BLS.
+- Nunca se suman encuestados con empleo formal. Los encuestados son respuestas únicas; el empleo BLS son puestos de trabajo.
+- El salario SO usa empleados tiempo completo con `salario_usd_anual_limpio` no nulo y outliers excluidos. La serie salarial comienza en 2019.
+- Las líneas verticales marcan 2020 (pandemia) y 2023 (IA generativa). El salario BLS de 2017 se señala como estimación.
+
 ## Nota sobre 2017
 
 El archivo disponible de 2017 (`state_M2017_dl.xlsx`) contiene datos por estado y no una fila nacional. El ETL agrega el empleo por ocupación y calcula salarios medios ponderados por empleo estatal. Los salarios agregados de 2017 deben presentarse como una estimación; para salarios nacionales exactos se debe reemplazar el archivo por la publicación nacional OESM 2017.
+

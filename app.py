@@ -1,138 +1,1143 @@
-"""Dashboard Streamlit para explorar el modelo dimensional del TP."""
+"""Dashboard Streamlit: empleo IT y adopción de IA (BLS vs. Stack Overflow).
+
+El BLS aporta empleo y salarios oficiales de EE. UU. Stack Overflow aporta
+respuestas de encuestados. Cada métrica se muestra en dos gráficos separados,
+uno por fuente: nunca se suman encuestados con empleo formal.
+"""
 from __future__ import annotations
 
 import os
 
+import mysql.connector
 import pandas as pd
 import plotly.express as px
+import plotly.graph_objects as go
 import streamlit as st
-import mysql.connector
 from dotenv import load_dotenv
 
 load_dotenv()
-st.set_page_config(page_title="Evolución del empleo IT", page_icon="💻", layout="wide")
+
+st.set_page_config(
+    page_title="Empleo IT y Stack Overflow",
+    page_icon="💻",
+    layout="wide",
+)
+
+# ---------------------------------------------------------------------
+# Configuración visual y homologación de grupos
+# ---------------------------------------------------------------------
+BLS_COLOR = "#1f77b4"
+SO_COLOR = "#e07a1f"
+
+# Datos CPI-U del BLS (Base 2025: CPI 2025 = 321.943)
+# Fuente: BLS CPI-U annual average. Usamos base 2025 para salarios reales.
+CPI_U = {
+    2017: 245.120,
+    2018: 251.107,
+    2019: 255.657,
+    2020: 258.811,
+    2021: 270.970,
+    2022: 292.655,
+    2023: 304.702,
+    2024: 313.689,
+    2025: 321.943,  # CPI-U 2025 (base para salarios reales)
+}
+
+CPI_RATIO_2025 = {y: CPI_U[2025] / CPI_U[y] for y in sorted(CPI_U.keys())}
+GROUP_ORDER = [
+    "Desarrollo y software",
+    "Datos e IA",
+    "Infraestructura y redes",
+    "Ciberseguridad",
+    "Soporte técnico",
+# Acceso a datos
+# ---------------------------------------------------------------------
+    "Desarrollo y software",
+    "Datos e IA",
+    "Infraestructura y redes",
+    "Ciberseguridad",
+    "Soporte técnico",
+    "Análisis y arquitectura",
+    "Otros IT",
+]
+
+GROUP_COLORS = {
+    "Desarrollo y software": "#2E86AB",
+    "Datos e IA": "#8E44AD",
+    "Infraestructura y redes": "#16A085",
+    "Ciberseguridad": "#C0392B",
+    "Soporte técnico": "#F39C12",
+    "Análisis y arquitectura": "#2980B9",
+    "Otros IT": "#7F8C8D",
+    "Gestión IT": "#34495E",
+    "Hardware": "#95A5A6",
+    "No clasificado": "#BDC3C7",
+}
+
+# Homologación de especialidades SO a los grupos ocupacionales del BLS.
+# Se usa primero la especialidad (más específica) y, si falta, el área.
+SO_SPECIALTY_TO_GROUP = {
+    "Frontend": "Desarrollo y software",
+    "Backend": "Desarrollo y software",
+    "Full-stack": "Desarrollo y software",
+    "Mobile": "Desarrollo y software",
+    "Desktop / Enterprise": "Desarrollo y software",
+    "Videojuegos / Gráficos": "Desarrollo y software",
+    "Blockchain": "Desarrollo y software",
+    "QA / Testing": "Desarrollo y software",
+    "Embedded / Hardware": "Hardware",
+    "Datos e IA": "Datos e IA",
+    "Data Engineering": "Datos e IA",
+    "AI / ML Engineering": "Datos e IA",
+    "DevOps / SRE": "Infraestructura y redes",
+    "Cloud / Infraestructura": "Infraestructura y redes",
+    "Sistemas / Bases de datos": "Infraestructura y redes",
+    "Ciberseguridad": "Ciberseguridad",
+    "Arquitectura de software": "Análisis y arquitectura",
+    "Gestión de ingeniería": "Gestión IT",
+    "Producto / Proyecto": "Gestión IT",
+    "Dirección / Fundador": "Gestión IT",
+    "Investigación / Academia": "Otros IT",
+    "Soporte técnico": "Soporte técnico",
+    "Otros": "Otros IT",
+}
+
+SO_AREA_TO_GROUP = {
+    "Desarrollo de software": "Desarrollo y software",
+    "Calidad de software": "Desarrollo y software",
+    "Datos e IA": "Datos e IA",
+    "Infraestructura y cloud": "Infraestructura y redes",
+    "Ciberseguridad": "Ciberseguridad",
+    "Soporte": "Soporte técnico",
+    "Hardware": "Hardware",
+    "Gestión y producto": "Gestión IT",
+    "Investigación": "Otros IT",
+    "Otros": "Otros IT",
+}
 
 
-@st.cache_data(ttl=300)
-def load_data() -> pd.DataFrame:
-    conn = mysql.connector.connect(
+# ---------------------------------------------------------------------
+# Acceso a datos
+# ---------------------------------------------------------------------
+def _connect():
+    return mysql.connector.connect(
         host=os.getenv("MYSQL_HOST", "127.0.0.1"),
         port=int(os.getenv("MYSQL_PORT", "3307")),
         user=os.getenv("MYSQL_USER", "tabi_etl"),
         password=os.getenv("MYSQL_PASSWORD", ""),
         database=os.getenv("MYSQL_DATABASE", "tp_final_tabi"),
     )
+
+
+@st.cache_data(ttl=300)
+def load_bls() -> pd.DataFrame:
     query = """
         SELECT anio, codigo_ocupacion, nombre_ocupacion, grupo_ocupacional,
-               nivel_exposicion, relacion_ia, puntaje_exposicion_ia,
-               empleo_total, salario_anual_medio, salario_anual_mediano,
-               pais, estado
+               nivel_exposicion, puntaje_exposicion_ia, empleo_total,
+               salario_anual_mediano, es_estimacion_salarial
         FROM vw_evolucion_empleo_it
     """
+    conn = _connect()
     try:
-        return pd.read_sql(query, conn)
+        df = pd.read_sql(query, conn)
     finally:
         conn.close()
 
+    df["anio"] = pd.to_numeric(df["anio"], errors="coerce")
+    df = df.dropna(subset=["anio"]).copy()
+    df["anio"] = df["anio"].astype(int)
+    for col in ["puntaje_exposicion_ia", "empleo_total", "salario_anual_mediano"]:
+        df[col] = pd.to_numeric(df[col], errors="coerce")
+    return df
+
+
+@st.cache_data(ttl=300)
+def load_so() -> pd.DataFrame:
+    query = """
+        SELECT anio, pais, nombre_rol, nombre_especialidad, area_conocimiento,
+               nivel_seniority, es_empleado_tiempo_completo,
+               salario_usd_anual_limpio, usa_ia
+        FROM vw_so_respuestas
+    """
+    conn = _connect()
+    try:
+        df = pd.read_sql(query, conn)
+    finally:
+        conn.close()
+
+    df["anio"] = pd.to_numeric(df["anio"], errors="coerce")
+    df = df.dropna(subset=["anio"]).copy()
+    df["anio"] = df["anio"].astype(int)
+    for col in ["salario_usd_anual_limpio", "usa_ia"]:
+        df[col] = pd.to_numeric(df[col], errors="coerce")
+    df["es_empleado_tiempo_completo"] = (
+        pd.to_numeric(df["es_empleado_tiempo_completo"], errors="coerce")
+        .fillna(0)
+        .astype(int)
+    )
+
+    # Grupo homologado al BLS: especialidad -> área -> "No clasificado".
+    df["grupo_comparativo"] = (
+        df["nombre_especialidad"]
+        .map(SO_SPECIALTY_TO_GROUP)
+        .fillna(df["area_conocimiento"].map(SO_AREA_TO_GROUP))
+        .fillna("No clasificado")
+    )
+    return df
+
+
+# ---------------------------------------------------------------------
+# Utilidades de formato y filtros
+# ---------------------------------------------------------------------
+# ---------------------------------------------------------------------
+# Grupos ocupacionales ordenados para visualización
+# ---------------------------------------------------------------------
+GROUP_ORDER = [
+    "Desarrollo y software",
+    "Datos e IA",
+    "Infraestructura y redes",
+    "Ciberseguridad",
+    "Soporte técnico",
+    "Análisis y arquitectura",
+    "Otros IT",
+]
 
 def money(value) -> str:
     return "—" if pd.isna(value) else f"US$ {value:,.0f}"
 
 
-st.title("Evolución del empleo IT frente al auge de la IA")
-st.caption("Exploración del modelo dimensional cargado en MySQL")
+def fmt_int(value) -> str:
+    return "—" if pd.isna(value) else f"{value:,.0f}"
 
+
+def fmt_pct(value, signed: bool = False) -> str:
+    if value is None or pd.isna(value):
+        return "—"
+    return f"{value:+.1f}%" if signed else f"{value:.1f}%"
+
+
+def growth_label(value) -> str:
+    if value is None or pd.isna(value):
+        return "sin variación calculable"
+    sign = "+" if value >= 0 else ""
+    return f"{sign}{value:.1f}%"
+
+
+def adjust_salary_for_inflation(salario_nominal: float, anio: int) -> float:
+    """
+    Ajusta un salario nominal a dólares de 2025 usando CPI-U.
+    Fórmula: salario_real = salario_nominal * (cpi_2025 / cpi_anio)
+    """
+    if pd.isna(salario_nominal) or anio not in CPI_RATIO_2025:
+        return float("nan")
+    return salario_nominal * CPI_RATIO_2025[anio]
+
+
+def so_salary_sample(df: pd.DataFrame) -> pd.DataFrame:
+    """Empleados tiempo completo con salario USD válido (outliers ya excluidos)."""
+    if df.empty:
+        return df
+    return df[
+        (df["es_empleado_tiempo_completo"] == 1)
+        & df["salario_usd_anual_limpio"].notna()
+    ]
+
+
+def ordered_groups(series: pd.Series) -> list[str]:
+    present = set(series.dropna().unique())
+    ordered = [g for g in GROUP_ORDER if g in present]
+    ordered += sorted(present - set(ordered))
+    return ordered
+
+
+def filter_bls(
+    df: pd.DataFrame,
+    years: list[int],
+    groups: list[str],
+    levels: list[str],
+    occupations: list[str],
+) -> pd.DataFrame:
+    out = df[
+        df["anio"].isin(years)
+        & df["grupo_ocupacional"].isin(groups)
+        & df["nivel_exposicion"].isin(levels)
+    ]
+    if occupations:
+        out = out[out["nombre_ocupacion"].isin(occupations)]
+    return out
+
+
+def filter_so(df: pd.DataFrame, years: list[int], groups: list[str], countries: list[str]) -> pd.DataFrame:
+    if "Todos" not in countries and countries:
+        df = df[df["pais"].isin(countries)]
+    return df[df["anio"].isin(years) & df["grupo_comparativo"].isin(groups)]
+
+
+# ---------------------------------------------------------------------
+# Gráficos reutilizables
+# ---------------------------------------------------------------------
+def add_milestones(fig: go.Figure, years) -> None:
+    years = {int(y) for y in years}
+    if 2020 in years:
+        fig.add_vline(
+            x=2020,
+            line_dash="dot",
+            line_color="#9aa0a6",
+            line_width=1,
+            annotation_text="COVID-19",
+            annotation_position="top left",
+            annotation_font_size=10,
+        )
+    if 2023 in years:
+        fig.add_vline(
+            x=2023,
+            line_dash="dot",
+            line_color="#9aa0a6",
+            line_width=1,
+            annotation_text="IA generativa",
+            annotation_position="top right",
+            annotation_font_size=10,
+        )
+
+
+def line_chart(
+    df: pd.DataFrame,
+    x: str,
+    y: str,
+    title: str,
+    color: str,
+    y_title: str,
+    hover_label: str,
+    value_prefix: str = "",
+    years: list[int] | None = None,
+) -> go.Figure:
+    fig = px.line(df, x=x, y=y, markers=True, color_discrete_sequence=[color])
+    fig.update_traces(
+        line=dict(width=3),
+        marker=dict(size=8),
+        hovertemplate=(
+            f"<b>%{{x}}</b><br>{hover_label}: "
+            f"{value_prefix}%{{y:,.0f}}<extra></extra>"
+        ),
+    )
+    fig.update_layout(
+        title=dict(text=title, font=dict(size=15)),
+        xaxis_title="Año",
+        yaxis_title=y_title,
+        height=340,
+        margin=dict(l=10, r=10, t=55, b=10),
+        plot_bgcolor="white",
+        showlegend=False,
+    )
+    fig.update_xaxes(dtick=1, showgrid=False)
+    fig.update_yaxes(gridcolor="#e9ecef", zeroline=False)
+    if years:
+        add_milestones(fig, years)
+    return fig
+
+
+def bls_scatter_chart(df: pd.DataFrame) -> go.Figure:
+    scatter = (
+        df.groupby(
+            [
+                "codigo_ocupacion",
+                "nombre_ocupacion",
+                "grupo_ocupacional",
+                "nivel_exposicion",
+                "puntaje_exposicion_ia",
+            ],
+            as_index=False,
+        )
+        .agg(
+            empleo_promedio=("empleo_total", "mean"),
+            salario_mediano=("salario_anual_mediano", "mean"),
+        )
+        .dropna(subset=["puntaje_exposicion_ia", "empleo_promedio", "salario_mediano"])
+    )
+    fig = px.scatter(
+        scatter,
+        x="puntaje_exposicion_ia",
+        y="empleo_promedio",
+        color="grupo_ocupacional",
+        symbol="nivel_exposicion",
+        hover_name="nombre_ocupacion",
+        size="salario_mediano",
+        color_discrete_map=GROUP_COLORS,
+        labels={
+            "puntaje_exposicion_ia": "Puntaje de exposición IA",
+            "empleo_promedio": "Empleo promedio",
+            "grupo_ocupacional": "Grupo",
+            "nivel_exposicion": "Exposición",
+        },
+    )
+    fig.update_traces(
+        hovertemplate=(
+            "<b>%{hovertext}</b><br>Exposición: %{x:.2f}<br>"
+            "Empleo promedio: %{y:,.0f}<extra></extra>"
+        )
+    )
+    fig.update_layout(
+        title=dict(
+            text="BLS: exposición a IA y empleo promedio por ocupación",
+            font=dict(size=15),
+        ),
+        height=430,
+        margin=dict(l=10, r=10, t=55, b=10),
+        plot_bgcolor="white",
+        legend_title_text="Grupo",
+    )
+    fig.update_xaxes(showgrid=False)
+    fig.update_yaxes(gridcolor="#e9ecef", zeroline=False)
+    return fig
+
+
+def so_scatter_chart(
+    df: pd.DataFrame, min_encuestados: int = 25
+) -> go.Figure | None:
+    ai = df[df["usa_ia"].notna()].copy()
+    if ai.empty:
+        return None
+
+    scatter = (
+        ai.groupby(["nombre_rol", "grupo_comparativo"], as_index=False)
+        .agg(
+            encuestados=("nombre_rol", "size"),
+            pct_usa_ia=("usa_ia", "mean"),
+            salario_mediano=("salario_usd_anual_limpio", "median"),
+        )
+    )
+    scatter = scatter[scatter["encuestados"] >= min_encuestados].copy()
+    if scatter.empty:
+        return None
+
+    scatter["pct_usa_ia"] *= 100
+    scatter["tamano"] = scatter["salario_mediano"].fillna(
+        scatter["salario_mediano"].median()
+    )
+    if scatter["tamano"].isna().all():
+        scatter["tamano"] = 1
+
+    fig = px.scatter(
+        scatter,
+        x="pct_usa_ia",
+        y="encuestados",
+        color="grupo_comparativo",
+        hover_name="nombre_rol",
+        size="tamano",
+        color_discrete_map=GROUP_COLORS,
+        labels={
+            "pct_usa_ia": "% que usa IA",
+            "encuestados": "Encuestados",
+            "grupo_comparativo": "Grupo",
+        },
+    )
+    fig.update_traces(
+        hovertemplate=(
+            "<b>%{hovertext}</b><br>Usa IA: %{x:.1f}%<br>"
+            "Encuestados: %{y:,.0f}<extra></extra>"
+        )
+    )
+    fig.update_layout(
+        title=dict(
+            text="Stack Overflow: uso de IA y encuestados por rol",
+            font=dict(size=15),
+        ),
+        height=430,
+        margin=dict(l=10, r=10, t=55, b=10),
+        plot_bgcolor="white",
+        legend_title_text="Grupo",
+    )
+    fig.update_xaxes(ticksuffix="%", range=[0, 100], showgrid=False)
+    fig.update_yaxes(gridcolor="#e9ecef", zeroline=False)
+    return fig
+
+
+# ---------------------------------------------------------------------
+# Tablas de detalle
+# ---------------------------------------------------------------------
+def bls_occupation_table(df: pd.DataFrame) -> pd.DataFrame:
+    table = (
+        df[
+            [
+                "codigo_ocupacion",
+                "nombre_ocupacion",
+                "nivel_exposicion",
+                "empleo_total",
+                "salario_anual_mediano",
+            ]
+        ]
+        .drop_duplicates(subset=["codigo_ocupacion"])
+        .sort_values("empleo_total", ascending=False)
+        .copy()
+    )
+    table.columns = [
+        "Código SOC",
+        "Ocupación",
+        "Exposición IA",
+        "Empleo",
+        "Salario mediano (US$)",
+    ]
+    return table
+
+
+def so_role_table(df: pd.DataFrame) -> pd.DataFrame:
+    if df.empty:
+        return pd.DataFrame()
+
+    salary = (
+        so_salary_sample(df)
+        .groupby("nombre_rol")["salario_usd_anual_limpio"]
+        .median()
+        .rename("salario_mediano")
+    )
+    table = (
+        df.groupby(["nombre_rol", "nombre_especialidad"], as_index=False)
+        .agg(
+            encuestados=("nombre_rol", "size"),
+            pct_usa_ia=("usa_ia", "mean"),
+        )
+        .merge(salary, on="nombre_rol", how="left")
+    )
+    table["pct_usa_ia"] = (table["pct_usa_ia"] * 100).round(1)
+    table = table.sort_values("encuestados", ascending=False)
+    table.columns = [
+        "Rol",
+        "Especialidad",
+        "Encuestados",
+        "% usa IA",
+        "Salario mediano (US$)",
+    ]
+    return table
+
+
+# ---------------------------------------------------------------------
+# Carga y filtros
+# ---------------------------------------------------------------------
 try:
-    data = load_data()
+    bls_raw = load_bls()
+    so_raw = load_so()
 except Exception as exc:
     st.error("No se pudo conectar a MySQL.")
     st.code(str(exc))
     st.info("Verificá que Docker esté activo con `docker compose up -d`.")
     st.stop()
 
-if data.empty:
-    st.warning("La base no tiene datos cargados. Ejecutá `python src/etl.py`.")
+if bls_raw.empty:
+    st.warning("La base no tiene datos BLS. Ejecutá `python src/etl.py`.")
     st.stop()
 
-data["anio"] = data["anio"].astype(int)
-data["empleo_total"] = pd.to_numeric(data["empleo_total"], errors="coerce")
-data["salario_anual_mediano"] = pd.to_numeric(data["salario_anual_mediano"], errors="coerce")
+if so_raw.empty:
+    st.warning(
+        "La base no tiene datos de Stack Overflow. "
+        "Los gráficos comparativos de esa fuente quedarán vacíos."
+    )
+
+available_groups = ordered_groups(bls_raw["grupo_ocupacional"])
+available_levels = sorted(bls_raw["nivel_exposicion"].dropna().unique())
+available_years = sorted(bls_raw["anio"].unique())
+so_countries = sorted(so_raw["pais"].dropna().unique())
 
 with st.sidebar:
     st.header("Filtros")
-    years = st.multiselect("Año", sorted(data["anio"].unique()), default=sorted(data["anio"].unique()))
-    groups = st.multiselect("Grupo ocupacional", sorted(data["grupo_ocupacional"].dropna().unique()), default=sorted(data["grupo_ocupacional"].dropna().unique()))
-    levels = st.multiselect("Exposición a IA", sorted(data["nivel_exposicion"].dropna().unique()), default=sorted(data["nivel_exposicion"].dropna().unique()))
-    occupations = st.multiselect("Ocupación", sorted(data["nombre_ocupacion"].dropna().unique()))
+    years = st.multiselect("Año", available_years, default=available_years)
+    groups = st.multiselect(
+        "Grupo ocupacional", available_groups, default=available_groups
+    )
+    levels = st.multiselect(
+        "Exposición a IA (BLS)", available_levels, default=available_levels
+    )
+    occupations = st.multiselect(
+        "Ocupación (BLS)", sorted(bls_raw["nombre_ocupacion"].dropna().unique())
+    )
+    countries = st.multiselect(
+        "País (Stack Overflow)", ["Todos"] + so_countries, default=["Todos"]
+    )
+    st.caption(
+        "Año y grupo se aplican a ambas fuentes. Exposición y ocupación son "
+        "específicos del BLS; Stack Overflow se compara por grupo homologado. "
+        "El filtro de país aplica solo a Stack Overflow."
+    )
 
-filtered = data[data["anio"].isin(years) & data["grupo_ocupacional"].isin(groups) & data["nivel_exposicion"].isin(levels)]
-if occupations:
-    filtered = filtered[filtered["nombre_ocupacion"].isin(occupations)]
-
-if filtered.empty:
-    st.warning("No hay registros para los filtros seleccionados.")
+if not years or not groups or not levels:
+    st.warning("Seleccioná al menos un año, un grupo y un nivel de exposición.")
     st.stop()
 
-latest_year = filtered["anio"].max()
-latest = filtered[filtered["anio"] == latest_year]
-first_year = filtered["anio"].min()
-first = filtered[filtered["anio"] == first_year]
-total_latest = latest["empleo_total"].sum()
-total_first = first["empleo_total"].sum()
-growth = ((total_latest / total_first) - 1) * 100 if total_first else None
+bls_filtered = filter_bls(bls_raw, years, groups, levels, occupations)
+if bls_filtered.empty:
+    st.warning("No hay registros BLS para los filtros seleccionados.")
+    st.stop()
 
-metric_1, metric_2, metric_3, metric_4 = st.columns(4)
-metric_1.metric(f"Empleo total ({latest_year})", f"{total_latest:,.0f}")
-metric_2.metric("Mediana salarial entre ocupaciones", money(latest["salario_anual_mediano"].median()))
-metric_3.metric("Ocupaciones", f"{latest['codigo_ocupacion'].nunique():,}")
-metric_4.metric("Variación del empleo", "—" if growth is None else f"{growth:+.1f}%", delta_color="normal")
+# Ajustar salarios a dólares de 2025 usando CPI-U (base 2025)
+bls_filtered["salario_real_2025"] = bls_filtered.apply(
+    lambda row: adjust_salary_for_inflation(row["salario_anual_mediano"], row["anio"]),
+    axis=1,
+)
+bls_filtered["salario_nominal"] = bls_filtered["salario_anual_mediano"]
 
+so_filtered = filter_so(so_raw, years, groups, countries) if not so_raw.empty else so_raw
+
+# ---------------------------------------------------------------------
+# KPIs
+# ---------------------------------------------------------------------
+bls_years = sorted(bls_filtered["anio"].unique())
+bls_first_year = int(bls_years[0])
+bls_latest_year = int(bls_years[-1])
+bls_first = bls_filtered[bls_filtered["anio"] == bls_first_year]
+bls_latest = bls_filtered[bls_filtered["anio"] == bls_latest_year]
+
+bls_employment_latest = bls_latest["empleo_total"].sum()
+bls_employment_first = bls_first["empleo_total"].sum()
+bls_growth = (
+    ((bls_employment_latest / bls_employment_first) - 1) * 100
+    if bls_employment_first
+    else None
+)
+
+# Variación nominal (salario_anual_mediano) y real (salario_real_2025)
+bls_salary_nominal_latest = bls_latest["salario_anual_mediano"].median()
+bls_salary_nominal_first = bls_first["salario_anual_mediano"].median()
+bls_salary_nominal_change = (
+    ((bls_salary_nominal_latest / bls_salary_nominal_first) - 1) * 100
+    if bls_salary_nominal_first
+    else None
+)
+
+bls_salary_real_latest = bls_latest["salario_real_2025"].median()
+bls_salary_real_first = bls_first["salario_real_2025"].median()
+bls_salary_real_change = (
+    ((bls_salary_real_latest / bls_salary_real_first) - 1) * 100
+    if bls_salary_real_first
+    else None
+)
+
+bls_occupations = bls_latest["codigo_ocupacion"].nunique()
+
+if not so_filtered.empty:
+    so_years = sorted(so_filtered["anio"].unique())
+    so_first_year = int(so_years[0])
+    so_latest_year = int(so_years[-1])
+    so_first = so_filtered[so_filtered["anio"] == so_first_year]
+    so_latest = so_filtered[so_filtered["anio"] == so_latest_year]
+
+    so_respondents_latest = len(so_latest)
+    so_respondents_first = len(so_first)
+    so_growth = (
+        ((so_respondents_latest / so_respondents_first) - 1) * 100
+        if so_respondents_first
+        else None
+    )
+    salary_sample = so_salary_sample(so_filtered)
+    salary_years = sorted(salary_sample["anio"].unique())
+    if salary_years:
+        so_salary_first_year = int(salary_years[0])
+        so_salary_latest_year = int(salary_years[-1])
+        so_salary_first = salary_sample[
+            salary_sample["anio"] == so_salary_first_year
+        ]["salario_usd_anual_limpio"].median()
+        so_salary_latest = salary_sample[
+            salary_sample["anio"] == so_salary_latest_year
+        ]["salario_usd_anual_limpio"].median()
+        so_salary_change = (
+            ((so_salary_latest / so_salary_first) - 1) * 100
+            if so_salary_first and so_salary_first_year != so_salary_latest_year
+            else None
+        )
+    else:
+        so_salary_first_year = so_salary_latest_year = None
+        so_salary_first = so_salary_latest = None
+        so_salary_change = None
+    if so_first_year == so_latest_year:
+        so_growth = None
+    so_roles = so_latest["nombre_rol"].nunique()
+    so_ai_share = so_latest["usa_ia"].mean()
+else:
+    so_years = []
+    so_first_year = so_latest_year = None
+    so_respondents_latest = so_respondents_first = None
+    so_growth = so_salary_latest = so_salary_first = None
+    so_salary_first_year = so_salary_latest_year = None
+    so_salary_change = so_roles = so_ai_share = None
+
+st.title("Empleo IT y adopción de IA: BLS frente a Stack Overflow")
+st.caption(
+    "BLS: empleo y salarios oficiales de EE. UU. Stack Overflow: respuestas "
+    "de una encuesta global. Los encuestados no son empleo formal y nunca se "
+    "suman a las cifras del BLS."
+)
+
+st.subheader("Indicadores BLS — empleo oficial")
+b1, b2, b3, b4 = st.columns(4)
+b1.metric(f"Empleo total ({bls_latest_year})", fmt_int(bls_employment_latest))
+
+# Salario: mostrar tanto nominal como real ajustado por CPI-U
+if bls_salary_real_first is not None and not pd.isna(bls_salary_real_first):
+    b2.metric(
+        "Salario mediano",
+        money(bls_salary_nominal_latest),
+        delta=fmt_pct(bls_salary_nominal_change, signed=True)
+        + " nominal / "
+        + fmt_pct(bls_salary_real_change, signed=True)
+        + " real (2025 CPI-U)",
+    )
+else:
+    b2.metric(
+        "Salario mediano",
+        money(bls_salary_nominal_latest),
+        delta=fmt_pct(bls_salary_nominal_change, signed=True) + " nominal",
+    )
+
+b3.metric("Ocupaciones", fmt_int(bls_occupations))
+
+if bls_growth is not None:
+    b4.metric("Variación del empleo", fmt_pct(bls_growth, signed=True))
+else:
+    b4.metric("Variación del empleo", "—")
+
+st.subheader("Indicadores Stack Overflow — encuesta")
+s1, s2, s3, s4 = st.columns(4)
+if so_filtered.empty:
+    s1.metric("Encuestados", "—")
+    s2.metric("Salario mediano", "—")
+    s3.metric("Roles", "—")
+    s4.metric("Variación de encuestados", "—")
+else:
+    s1.metric(f"Encuestados IT ({so_latest_year})", fmt_int(so_respondents_latest))
+
+    # Salario SO: ajustar a dólares de 2025 usando CPI-U
+    so_salary_real_latest = adjust_salary_for_inflation(so_salary_latest, so_latest_year) if not pd.isna(
+        so_salary_latest
+    ) else float("nan")
+    so_salary_real_first = adjust_salary_for_inflation(so_salary_first, so_first_year) if not pd.isna(
+        so_salary_first
+    ) and so_first_year else float("nan")
+
+    so_salary_nominal_change_fmt = fmt_pct(so_salary_change, signed=True) if so_salary_change else "—"
+    so_salary_real_change_fmt = (
+        fmt_pct(so_salary_real_latest / max(so_salary_real_first, 1e-10) - 1, signed=True)
+        if so_salary_real_first is not None and not pd.isna(so_salary_real_first)
+        else "—"
+    )
+
+    s2.metric(
+        f"Salario mediano IT ({so_latest_year})",
+        money(so_salary_latest),
+        delta=(
+            f"{so_salary_nominal_change_fmt} nominal / "
+            f"{so_salary_real_change_fmt} real (2025 CPI-U)"
+            if so_salary_real_first is not None and not pd.isna(so_salary_real_first)
+            else so_salary_nominal_change_fmt + " nominal"
+        ),
+    )
+    s3.metric("Roles IT", fmt_int(so_roles))
+    s4.metric("Variación de encuestados IT", fmt_pct(so_growth, signed=True))
+
+if not so_filtered.empty:
+    total_latest = len(so_raw[so_raw["anio"] == so_latest_year])
+    ai_caption = (
+        f" Uso declarado de IA en {so_latest_year}: {fmt_pct(so_ai_share * 100)}."
+        if so_ai_share is not None and not pd.isna(so_ai_share)
+        else ""
+    )
+    salary_caption = (
+        f" Serie salarial {so_salary_first_year}–{so_salary_latest_year}."
+        if so_salary_first_year and so_salary_latest_year
+        else ""
+    )
+    st.caption(
+        f"Se comparan {fmt_int(so_respondents_latest)} perfiles IT homologados "
+        f"de {fmt_int(total_latest)} encuestados totales en {so_latest_year}. "
+        "Los encuestados son respuestas únicas, no puestos de trabajo; el "
+        "salario SO usa empleados tiempo completo con salario válido."
+        + salary_caption
+        + ai_caption
+    )
+else:
+    st.caption(
+        "Los encuestados son respuestas únicas, no puestos de trabajo; el "
+        "salario SO usa empleados tiempo completo con salario válido."
+    )
+
+# ---------------------------------------------------------------------
+# 1. Empleo oficial vs. encuestados
+# ---------------------------------------------------------------------
+st.subheader("Empleo oficial y encuestados por año")
 left, right = st.columns(2)
+
 with left:
-    employment = filtered.groupby("anio", as_index=False)["empleo_total"].sum()
-    st.subheader("Empleo IT por año")
-    st.plotly_chart(px.line(employment, x="anio", y="empleo_total", markers=True, labels={"anio": "Año", "empleo_total": "Empleo"}), use_container_width=True)
+    employment = bls_filtered.groupby("anio", as_index=False)["empleo_total"].sum()
+    # Calcular crecimiento interanual
+    employment_sorted = employment.sort_values("anio")
+    employment_sorted["empleo_lag"] = employment_sorted["empleo_total"].shift(1)
+    employment_sorted["pct_variacion"] = (
+        (employment_sorted["empleo_total"] - employment_sorted["empleo_lag"])
+        / employment_sorted["empleo_lag"]
+        * 100
+    )
+    employment_sorted = employment_sorted.dropna(subset=["pct_variacion"]).copy()
+
+    fig = line_chart(
+        employment_sorted,
+        "anio",
+        "empleo_total",
+        f"BLS: empleo IT {bls_first_year}–{bls_latest_year} "
+        f"({growth_label(bls_growth)} en el período)",
+        BLS_COLOR,
+        "Empleo",
+        "Empleo",
+        years=bls_years,
+    )
+    # Añadir línea de variación interanual en eje secundario
+    fig.add_scatter(
+        x=employment_sorted["anio"],
+        y=employment_sorted["pct_variacion"],
+        mode="lines+markers",
+        name="Variación interanual %",
+        line=dict(color=SO_COLOR, dash="dash", width=2),
+        yaxis="y2",
+    )
+    fig.update_layout(
+        yaxis2=dict(
+            title="Variación interanual %",
+            overlaying="y",
+            side="right",
+            color=SO_COLOR,
+            showgrid=False,
+        ),
+    )
+    st.plotly_chart(fig, width="stretch", key="bls_employment")
+    caption = "Empleo formal de las ocupaciones IT seleccionadas."
+    if 2017 in bls_years:
+        caption += " 2017 es una estimación por agregación estatal."
+    st.caption(caption)
+
 with right:
-    salary = filtered.groupby("anio", as_index=False)["salario_anual_mediano"].median()
-    st.subheader("Salario mediano por año")
-    st.plotly_chart(px.line(salary, x="anio", y="salario_anual_mediano", markers=True, labels={"anio": "Año", "salario_anual_mediano": "US$"}), use_container_width=True)
+    if so_filtered.empty:
+        st.info("Sin encuestados para los filtros seleccionados.")
+    else:
+        respondents = (
+            so_filtered.groupby("anio", as_index=False)
+            .size()
+            .rename(columns={"size": "encuestados"})
+        )
+        fig = line_chart(
+            respondents,
+            "anio",
+            "encuestados",
+            f"Stack Overflow: encuestados IT {so_first_year}–{so_latest_year} "
+            f"({growth_label(so_growth)} en el período)",
+            SO_COLOR,
+            "Encuestados",
+            "Encuestados",
+            years=so_years,
+        )
+        st.plotly_chart(fig, width="stretch", key="so_respondents")
+        st.caption(
+            "Perfiles homologados a los grupos IT seleccionados. El total de "
+            "la encuesta incluye además perfiles no IT; no es empleo formal."
+        )
 
+# ---------------------------------------------------------------------
+# 2. Salario mediano
+# ---------------------------------------------------------------------
+st.subheader("Salario mediano por año")
+left, right = st.columns(2)
+
+with left:
+    salary = bls_filtered.groupby("anio", as_index=False)[
+        "salario_anual_mediano"
+    ].median()
+    fig = line_chart(
+        salary,
+        "anio",
+        "salario_anual_mediano",
+        f"BLS: salario mediano {bls_first_year}–{bls_latest_year} "
+        f"({growth_label(bls_salary_nominal_change)} en el período)",
+        BLS_COLOR,
+        "US$",
+        "Salario mediano",
+        value_prefix="US$ ",
+        years=bls_years,
+    )
+    st.plotly_chart(fig, width="stretch", key="bls_salary")
+    st.caption(
+        "Mediana de los salarios medianos de las ocupaciones seleccionadas. "
+        "Si 2017 está en la selección, su salario es estimado."
+    )
+
+with right:
+    so_salary = so_salary_sample(so_filtered)
+    if so_salary.empty:
+        st.info(
+            "Sin salarios USD comparables para los años seleccionados. "
+            "2017–2018 no tienen conversión a USD."
+        )
+    else:
+        salary_so = so_salary.groupby("anio", as_index=False)[
+            "salario_usd_anual_limpio"
+        ].median()
+        fig = line_chart(
+            salary_so,
+            "anio",
+            "salario_usd_anual_limpio",
+            f"Stack Overflow: salario mediano IT "
+            f"{so_salary_first_year}–{so_salary_latest_year} "
+            f"({growth_label(so_salary_change)} en el período)",
+            SO_COLOR,
+            "US$",
+            "Salario mediano",
+            value_prefix="US$ ",
+            years=so_years,
+        )
+        st.plotly_chart(fig, width="stretch", key="so_salary")
+        st.caption(
+            "Empleados tiempo completo con salario válido. La serie comienza "
+            "en 2019; se excluyen outliers fuera de [1.000; 1.000.000] USD."
+        )
+
+# ---------------------------------------------------------------------
+# 3. Evolución por grupo ocupacional
+# ---------------------------------------------------------------------
 st.subheader("Evolución por grupo ocupacional")
-st.caption("Cada pestaña muestra el empleo, el salario mediano y las ocupaciones incluidas en el grupo.")
-group_names = sorted(filtered["grupo_ocupacional"].dropna().unique())
-group_tabs = st.tabs(group_names)
-for tab, group_name in zip(group_tabs, group_names):
-    with tab:
-        group_data = filtered[filtered["grupo_ocupacional"] == group_name]
-        group_left, group_right = st.columns(2)
-        with group_left:
-            group_employment = group_data.groupby("anio", as_index=False)["empleo_total"].sum()
-            st.markdown("**Empleo IT por año**")
-            st.plotly_chart(
-                px.line(group_employment, x="anio", y="empleo_total", markers=True,
-                        labels={"anio": "Año", "empleo_total": "Empleo"}),
-                use_container_width=True,
-                key=f"employment_{group_name}",
-            )
-        with group_right:
-            group_salary = group_data.groupby("anio", as_index=False)["salario_anual_mediano"].median()
-            st.markdown("**Salario mediano por año**")
-            st.plotly_chart(
-                px.line(group_salary, x="anio", y="salario_anual_mediano", markers=True,
-                        labels={"anio": "Año", "salario_anual_mediano": "US$"}),
-                use_container_width=True,
-                key=f"salary_{group_name}",
-            )
-        with st.expander(f"Ver ocupaciones de {group_name}", expanded=True):
-            group_occupations = group_data[["codigo_ocupacion", "nombre_ocupacion", "nivel_exposicion"]].drop_duplicates().sort_values("codigo_ocupacion").copy()
-            group_occupations.columns = ["Código SOC", "Ocupación", "Exposición IA"]
-            st.dataframe(group_occupations, use_container_width=True, hide_index=True)
+st.caption(
+    "Cada pestaña compara BLS con Stack Overflow. El grupo SO se homologa "
+    "desde la especialidad declarada; los perfiles sin equivalente IT se excluyen."
+)
 
-st.subheader("Exposición a IA y evolución del empleo")
-scatter = filtered.groupby(["codigo_ocupacion", "nombre_ocupacion", "grupo_ocupacional", "nivel_exposicion", "puntaje_exposicion_ia"], as_index=False).agg(empleo_total=("empleo_total", "mean"), salario_anual_mediano=("salario_anual_mediano", "mean"))
-st.plotly_chart(px.scatter(scatter, x="puntaje_exposicion_ia", y="empleo_total", color="grupo_ocupacional", symbol="nivel_exposicion", hover_name="nombre_ocupacion", size="salario_anual_mediano", labels={"puntaje_exposicion_ia": "Puntaje de exposición IA", "empleo_total": "Empleo promedio"}), use_container_width=True)
+group_names = ordered_groups(bls_filtered["grupo_ocupacional"])
+if not group_names:
+    st.info("No hay grupos para los filtros seleccionados.")
+else:
+    tabs = st.tabs(group_names)
+    for tab, group in zip(tabs, group_names):
+        with tab:
+            bls_group = bls_filtered[bls_filtered["grupo_ocupacional"] == group]
+            so_group = (
+                so_filtered[so_filtered["grupo_comparativo"] == group]
+                if not so_filtered.empty
+                else so_filtered
+            )
 
-st.subheader(f"Detalle de ocupaciones ({latest_year})")
-detail = latest[["codigo_ocupacion", "nombre_ocupacion", "grupo_ocupacional", "nivel_exposicion", "empleo_total", "salario_anual_mediano"]].sort_values("empleo_total", ascending=False).copy()
-detail.columns = ["Código SOC", "Ocupación", "Grupo", "Exposición IA", "Empleo", "Salario mediano"]
-st.dataframe(detail, use_container_width=True, hide_index=True)
+            row1_left, row1_right = st.columns(2)
+            with row1_left:
+                if bls_group.empty:
+                    st.info("Sin datos BLS para este grupo.")
+                else:
+                    group_employment = bls_group.groupby("anio", as_index=False)[
+                        "empleo_total"
+                    ].sum()
+                    fig = line_chart(
+                        group_employment,
+                        "anio",
+                        "empleo_total",
+                        f"BLS: empleo en {group}",
+                        BLS_COLOR,
+                        "Empleo",
+                        "Empleo",
+                        years=sorted(bls_group["anio"].unique()),
+                    )
+                    st.plotly_chart(
+                        fig,
+                        width="stretch",
+                        key=f"bls_emp_{group}",
+                    )
+            with row1_right:
+                if so_group.empty:
+                    st.info(
+                        "Stack Overflow no tiene un equivalente directo "
+                        "para este grupo."
+                    )
+                else:
+                    group_respondents = (
+                        so_group.groupby("anio", as_index=False)
+                        .size()
+                        .rename(columns={"size": "encuestados"})
+                    )
+                    fig = line_chart(
+                        group_respondents,
+                        "anio",
+                        "encuestados",
+                        f"Stack Overflow: encuestados en {group}",
+                        SO_COLOR,
+                        "Encuestados",
+                        "Encuestados",
+                        years=sorted(so_group["anio"].unique()),
+                    )
+                    st.plotly_chart(
+                        fig,
+                        width="stretch",
+                        key=f"so_resp_{group}",
+                    )
+
+            row2_left, row2_right = st.columns(2)
+            with row2_left:
+                if bls_group.empty:
+                    st.info("Sin datos BLS para este grupo.")
+                else:
+                    group_salary = bls_group.groupby("anio", as_index=False)[
+                        "salario_anual_mediano"
+                    ].median()
+                    fig = line_chart(
+                        group_salary,
+                        "anio",
+                        "salario_anual_mediano",
+                        f"BLS: salario mediano en {group}",
+                        BLS_COLOR,
+                        "US$",
+                        "Salario mediano",
+                        value_prefix="US$ ",
+                        years=sorted(bls_group["anio"].unique()),
+                    )
+                    st.plotly_chart(
+                        fig,
+                        width="stretch",
+                        key=f"bls_sal_{group}",
+                    )
+            with row2_right:
+                group_salary_so = so_salary_sample(so_group)
+                if group_salary_so.empty:
+                    st.info("Sin salarios USD para este grupo.")
+                else:
+                    group_salary_so = group_salary_so.groupby(
+                        "anio", as_index=False
+                    )["salario_usd_anual_limpio"].median()
+                    fig = line_chart(
+                        group_salary_so,
+                        "anio",
+                        "salario_usd_anual_limpio",
+                        f"Stack Overflow: salario mediano en {group}",
+                        SO_COLOR,
+                        "US$",
+                        "Salario mediano",
+                        value_prefix="US$ ",
+                        years=sorted(group_salary_so["anio"].unique()),
+                    )
+                    st.plotly_chart(
+                        fig,
+                        width="stretch",
+                        key=f"so_sal_{group}",
+                    )
+
+            exp1, exp2 = st.columns(2)
+            with exp1:
+                with st.expander(
+                    f"Ocupaciones BLS de {group}", expanded=False
+                ):
+                    if bls_group.empty:
+                        st.write("Sin datos.")
+                    else:
+                        group_latest = bls_group[
+                            bls_group["anio"] == bls_group["anio"].max()
+                        ]
+                        st.dataframe(
+                            bls_occupation_table(group_latest),
+                            width="stretch",
+                            hide_index=True,
+                            column_config={
+                                "Empleo": st.column_config.NumberColumn(
+                                    format="localized"
+                                ),
+                                "Salario mediano (US$)": st.column_config.NumberColumn(
+                                    format="localized"
+                                ),
+                            },
+                        )
+            with exp2:
+                with st.expander(
+                    f"Roles SO homologados a {group}", expanded=False
+                ):
+                    if so_group.empty:
+                        st.write("Sin datos.")
+                    else:
+                        so_group_latest = so_group[
+                            so_group["anio"] == so_group["anio"].max()
+                        ]
+                        st.dataframe(
+                            so_role_table(so_group_latest),
+                            width="stretch",
+                            hide_index=True,
+                            column_config={
+                                "Encuestados": st.column_config.NumberColumn(
+                                    format="localized"
+                                ),
+                                "% usa IA": st.column_config.NumberColumn(
+                                    format="%.1f%%"
+                                ),
+                                "Salario mediano (US$)": st.column_config.NumberColumn(
+                                    format="localized"
+                                ),
+                            },
+                        )
+
+# ---------------------------------------------------------------------
+# 4. IA: exposición BLS vs. uso declarado SO
+# ---------------------------------------------------------------------
+st.subheader("Exposición a IA y empleo (BLS) frente a uso de IA y encuestados (SO)")
+left, right = st.columns(2)
+
+with left:
+    st.plotly_chart(
+        bls_scatter_chart(bls_filtered),
+        width="stretch",
+        key="bls_scatter",
+    )
+    st.caption(
+        "Cada punto es una ocupación. El tamaño representa el salario mediano."
+    )
+
+with right:
+    so_scatter = so_scatter_chart(so_filtered)
+    if so_scatter is None:
+        st.info(
+            "Stack Overflow no tiene datos de uso de IA para los años "
+            "seleccionados (se releva desde 2023)."
+        )
+    else:
+        st.plotly_chart(
+            so_scatter, width="stretch", key="so_scatter"
+        )
+        st.caption(
+            "Cada punto es un rol con al menos 25 encuestados. El eje X es "
+            "uso declarado de IA, no la exposición del BLS. El tamaño "
+            "representa el salario mediano."
+        )
+
+# ---------------------------------------------------------------------
+# 5. Detalle del último año
+# ---------------------------------------------------------------------
+st.subheader(
+    f"Detalle del último año — BLS {bls_latest_year}"
+    + (f" y SO {so_latest_year}" if so_latest_year else "")
+)
+left, right = st.columns(2)
+
+with left:
+    st.markdown(f"**Ocupaciones BLS ({bls_latest_year})**")
+    st.dataframe(
+        bls_occupation_table(bls_latest),
+        width="stretch",
+        hide_index=True,
+        column_config={
+            "Empleo": st.column_config.NumberColumn(format="localized"),
+            "Salario mediano (US$)": st.column_config.NumberColumn(
+                format="localized"
+            ),
+        },
+    )
+
+with right:
+    if so_filtered.empty:
+        st.info("Sin datos de Stack Overflow.")
+    else:
+        st.markdown(f"**Roles Stack Overflow IT ({so_latest_year})**")
+        st.dataframe(
+            so_role_table(so_latest),
+            width="stretch",
+            hide_index=True,
+            column_config={
+                "Encuestados": st.column_config.NumberColumn(format="localized"),
+                "% usa IA": st.column_config.NumberColumn(format="%.1f%%"),
+                "Salario mediano (US$)": st.column_config.NumberColumn(
+                    format="localized"
+                ),
+            },
+        )

@@ -19,7 +19,9 @@ CREATE TABLE IF NOT EXISTS dim_tiempo (
   decada SMALLINT NOT NULL,
   periodo_tipo ENUM('Historico','Proyectado') NOT NULL DEFAULT 'Historico',
   fase_mercado VARCHAR(60) NULL,
-  hito_macro VARCHAR(180) NULL
+  hito_macro VARCHAR(180) NULL,
+  cpi_u_avg DECIMAL(10,3) NULL,
+  inflacion_anual_pct DECIMAL(5,2) NULL
 );
 
 CREATE TABLE IF NOT EXISTS dim_clasificacion_ia (
