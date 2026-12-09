@@ -112,6 +112,29 @@ GROUP_COLORS = {
     "No clasificado": "#BDC3C7",
 }
 
+# Niveles de seniority SO (dim_experiencia, orden creciente) y un color
+# estable por nivel para que el filtro multiselección sea legible con
+# todos los niveles elegidos. Paleta categórica oscura, de alto contraste
+# sobre el fondo blanco del resto de los gráficos (también para las
+# etiquetas numéricas).
+SENIORITY_ORDER = [
+    "Junior",
+    "Semi-senior",
+    "Senior",
+    "Staff / Lead",
+    "Principal",
+    "Experto",
+]
+
+SENIORITY_COLORS = {
+    "Junior": "#B2182B",
+    "Semi-senior": "#D95F02",
+    "Senior": "#1B7A43",
+    "Staff / Lead": "#2166AC",
+    "Principal": "#762A83",
+    "Experto": "#333333",
+}
+
 # Homologación de especialidades SO a los grupos ocupacionales del BLS.
 # Se usa primero la especialidad (más específica) y, si falta, el área.
 SO_SPECIALTY_TO_GROUP = {
@@ -201,7 +224,8 @@ def load_bls() -> pd.DataFrame:
 def load_so() -> pd.DataFrame:
     query = """
         SELECT anio, pais, nombre_rol, nombre_especialidad, area_conocimiento,
-               nivel_seniority, es_empleado_tiempo_completo,
+               nivel_seniority, etiqueta_rango, es_empleado,
+               es_desempleado_buscando, es_empleado_tiempo_completo,
                salario_usd_anual_limpio, usa_ia
         FROM vw_so_respuestas
     """
@@ -214,7 +238,7 @@ def load_so() -> pd.DataFrame:
     df["anio"] = pd.to_numeric(df["anio"], errors="coerce")
     df = df.dropna(subset=["anio"]).copy()
     df["anio"] = df["anio"].astype(int)
-    for col in ["salario_usd_anual_limpio", "usa_ia"]:
+    for col in ["salario_usd_anual_limpio", "usa_ia", "es_empleado", "es_desempleado_buscando"]:
         df[col] = pd.to_numeric(df[col], errors="coerce")
     df["es_empleado_tiempo_completo"] = (
         pd.to_numeric(df["es_empleado_tiempo_completo"], errors="coerce")
@@ -846,6 +870,347 @@ def so_role_table(df: pd.DataFrame) -> pd.DataFrame:
     return table
 
 
+def so_labor_force_by_seniority(df: pd.DataFrame, seniorities: list[str]) -> pd.DataFrame:
+    """Empleados/desempleados por año y seniority sobre la fuerza laboral SO.
+
+    Empleado y desempleado-buscando son banderas del ETL (ver
+    ``map_labor_situation`` en src/etl.py); el resto de encuestados
+    (estudiantes sin empleo, jubilados, no busca, sin dato laboral) queda
+    fuera del denominador y se informa como ``excluidos``. Por construcción
+    % empleados + % desempleados = 100 dentro de cada año/seniority.
+    """
+    cols = [
+        "anio", "nivel_seniority", "total", "empleados", "desempleados",
+        "fuerza_laboral", "excluidos", "pct_empleado", "pct_desempleado",
+    ]
+    if df.empty or not seniorities:
+        return pd.DataFrame(columns=cols)
+    subset = df[df["nivel_seniority"].isin(seniorities)]
+    if subset.empty:
+        return pd.DataFrame(columns=cols)
+    agg = (
+        subset.groupby(["anio", "nivel_seniority"], as_index=False)
+        .agg(
+            total=("nivel_seniority", "size"),
+            empleados=("es_empleado", "sum"),
+            desempleados=("es_desempleado_buscando", "sum"),
+        )
+    )
+    agg["empleados"] = agg["empleados"].fillna(0).astype(int)
+    agg["desempleados"] = agg["desempleados"].fillna(0).astype(int)
+    agg["fuerza_laboral"] = agg["empleados"] + agg["desempleados"]
+    agg["excluidos"] = agg["total"] - agg["fuerza_laboral"]
+    agg = agg[agg["fuerza_laboral"] > 0].copy()
+    agg["pct_empleado"] = agg["empleados"] / agg["fuerza_laboral"] * 100
+    agg["pct_desempleado"] = agg["desempleados"] / agg["fuerza_laboral"] * 100
+    agg["nivel_seniority"] = pd.Categorical(
+        agg["nivel_seniority"], categories=SENIORITY_ORDER, ordered=True
+    )
+    return agg.sort_values(["anio", "nivel_seniority"]).reset_index(drop=True)
+
+
+def seniority_labor_chart(agg: pd.DataFrame, title: str) -> go.Figure:
+    """Serie 2017–2025 de % empleados por seniority (un color c/u).
+
+    Mismo estilo visual que el resto del dashboard (ver ``line_chart``):
+    fondo blanco, grilla `#e9ecef`, título de 15pt y altura 340. Un solo
+    panel: % empleados sobre la fuerza laboral encuestada. El
+    % desempleados es su complemento exacto (100 − % empleados) y se
+    muestra en el tooltip y en la tabla de detalle. Cada línea lleva una
+    etiqueta directa con su % del último año, separada verticalmente para
+    que no se pisen, y el eje Y está truncado (arranca por debajo del
+    mínimo observado, no en 0) para que las diferencias sean legibles.
+    """
+    fig = go.Figure()
+    last_points: list[tuple[str, int, float, str]] = []
+    for seniority in SENIORITY_ORDER:
+        sub = agg[agg["nivel_seniority"].astype(str) == seniority].sort_values("anio")
+        if sub.empty:
+            continue
+        color = SENIORITY_COLORS[seniority]
+        last = sub.iloc[-1]
+        last_points.append((seniority, int(last["anio"]), float(last["pct_empleado"]), color))
+        fig.add_trace(
+            go.Scatter(
+                x=sub["anio"],
+                y=sub["pct_empleado"],
+                mode="lines+markers",
+                name=seniority,
+                line=dict(color=color, width=3),
+                marker=dict(size=8, color=color),
+                customdata=sub[["pct_desempleado", "fuerza_laboral", "empleados", "desempleados"]].to_numpy(),
+                hovertemplate=(
+                    f"<b>{seniority} — %{{x}}</b><br>Empleados: %{{y:.1f}}%<br>"
+                    "Desempleados (complemento): %{customdata[0]:.1f}%<br>"
+                    "Fuerza laboral: %{customdata[1]:,}<br>"
+                    "Empleados n: %{customdata[2]:,} · Desempleados n: %{customdata[3]:,}"
+                    "<extra></extra>"
+                ),
+            )
+        )
+
+    years = {int(y) for y in agg["anio"].unique()}
+    if 2020 in years:
+        fig.add_vline(
+            x=2020,
+            line_dash="dot",
+            line_color="#9aa0a6",
+            line_width=1,
+            annotation_text="COVID-19",
+            annotation_position="top left",
+            annotation_font_size=10,
+        )
+    if years & {2022, 2023}:
+        fig.add_vrect(
+            x0=2022,
+            x1=2023,
+            fillcolor="#762A83",
+            opacity=0.08,
+            line_width=1,
+            line_color="#762A83",
+            annotation_text="Surgimiento IA",
+            annotation_position="top left",
+            annotation_font_size=10,
+            annotation_font_color="#762A83",
+        )
+
+    min_pct = float(agg["pct_empleado"].min())
+    ymin = max(0, int(min_pct // 5 * 5) - 5)
+
+    # Etiquetas directas del último año. Staff/Experto pueden quedar a
+    # décimas, así que se separan forzando un hueco mínimo entre textos.
+    gap = max(1.2, (100 - ymin) * 0.055)
+    adjusted: dict[str, float] = {}
+    prev_y: float | None = None
+    for seniority, _year, value, _color in sorted(last_points, key=lambda p: -p[2]):
+        y_disp = value if prev_y is None else min(value, prev_y - gap)
+        adjusted[seniority] = y_disp
+        prev_y = y_disp
+    for seniority, year, value, color in last_points:
+        disp_pp = value - adjusted[seniority]
+        # La flecha une la etiqueta desplazada con el punto real de la línea.
+        ay_px = disp_pp * 275 / max(100 - ymin, 1)
+        fig.add_annotation(
+            x=year,
+            y=value,
+            xref="x",
+            yref="y",
+            text=f"{value:.1f}%",
+            showarrow=disp_pp > 0.3,
+            arrowhead=0,
+            arrowcolor=color,
+            arrowwidth=1.5,
+            ax=14,
+            ay=ay_px,
+            xanchor="left",
+            yanchor="middle",
+            font=dict(size=12, color=color),
+        )
+
+    fig.update_layout(
+        title=dict(text=title, font=dict(size=15)),
+        height=340,
+        margin=dict(l=10, r=10, t=55, b=10),
+        plot_bgcolor="white",
+        legend_title_text="Nivel de seniority",
+    )
+    fig.update_xaxes(
+        dtick=1,
+        showgrid=False,
+        range=[min(years) - 0.3, max(years) + 1.1],
+        title_text="Año",
+    )
+    fig.update_yaxes(
+        range=[ymin, 100],
+        ticksuffix="%",
+        gridcolor="#e9ecef",
+        zeroline=False,
+        title_text=f"% Empleados (eje desde {ymin:g}%)",
+    )
+    return fig
+
+
+def so_seniority_labor_table(agg: pd.DataFrame) -> pd.DataFrame:
+    if agg.empty:
+        return pd.DataFrame()
+    table = agg.copy()
+    table["nivel_seniority"] = table["nivel_seniority"].astype(str)
+    table = table.sort_values(["anio", "nivel_seniority"])
+    return table[
+        [
+            "anio", "nivel_seniority", "empleados", "desempleados",
+            "fuerza_laboral", "pct_empleado", "pct_desempleado", "excluidos",
+        ]
+    ].rename(
+        columns={
+            "anio": "Año",
+            "nivel_seniority": "Seniority",
+            "empleados": "Empleados",
+            "desempleados": "Desempleados (buscando)",
+            "fuerza_laboral": "Fuerza laboral",
+            "pct_empleado": "% Empleados",
+            "pct_desempleado": "% Desempleados",
+            "excluidos": "Fuera de la fuerza laboral",
+        }
+    )
+
+
+# Senior, Staff/Lead, Principal y Experto se colapsan en un solo grupo
+# "Senior" para el gráfico de composición.
+SENIOR_PLUS_LEVELS = {"Senior", "Staff / Lead", "Principal", "Experto"}
+
+
+def so_labor_composition(df: pd.DataFrame) -> pd.DataFrame:
+    """Composición anual Junior / Semi-senior / Senior+ vs. desempleados.
+
+    Sobre la fuerza laboral encuestada con seniority conocido de cada año:
+    el % empleado de cada grupo colapsado más el % de desempleados-buscando
+    (todos los grupos) suman 100. Senior+ agrupa Senior, Staff/Lead,
+    Principal y Experto. «Sin dato» queda fuera, igual que en el gráfico
+    de líneas.
+    """
+    cols = [
+        "anio", "empleados_junior", "empleados_semisenior", "empleados_senior",
+        "desempleados", "fuerza_laboral",
+        "pct_junior", "pct_semisenior", "pct_senior", "pct_desempleados",
+    ]
+    if df.empty:
+        return pd.DataFrame(columns=cols)
+    subset = df[df["nivel_seniority"].isin(SENIORITY_ORDER)].copy()
+    if subset.empty:
+        return pd.DataFrame(columns=cols)
+    subset["grupo_seniority"] = subset["nivel_seniority"].map(
+        lambda s: "Senior" if s in SENIOR_PLUS_LEVELS else s
+    )
+    grouped = subset.groupby(["anio", "grupo_seniority"], as_index=False).agg(
+        empleados=("es_empleado", "sum"),
+        desempleados=("es_desempleado_buscando", "sum"),
+    )
+    emp = grouped.pivot(
+        index="anio", columns="grupo_seniority", values="empleados"
+    ).reindex(columns=["Junior", "Semi-senior", "Senior"]).fillna(0)
+    des = grouped.groupby("anio")["desempleados"].sum().reindex(emp.index).fillna(0)
+    out = pd.DataFrame(
+        {
+            "anio": emp.index.astype(int),
+            "empleados_junior": emp["Junior"].astype(int),
+            "empleados_semisenior": emp["Semi-senior"].astype(int),
+            "empleados_senior": emp["Senior"].astype(int),
+            "desempleados": des.astype(int),
+        }
+    )
+    out["fuerza_laboral"] = (
+        out["empleados_junior"] + out["empleados_semisenior"]
+        + out["empleados_senior"] + out["desempleados"]
+    )
+    out = out[out["fuerza_laboral"] > 0].copy()
+    out.index.name = None
+    out["pct_junior"] = out["empleados_junior"] / out["fuerza_laboral"] * 100
+    out["pct_semisenior"] = out["empleados_semisenior"] / out["fuerza_laboral"] * 100
+    out["pct_senior"] = out["empleados_senior"] / out["fuerza_laboral"] * 100
+    out["pct_desempleados"] = out["desempleados"] / out["fuerza_laboral"] * 100
+    return out.sort_values("anio").reset_index(drop=True)
+
+
+def seniority_composition_chart(agg: pd.DataFrame, title: str) -> go.Figure:
+    """Barras 100% apiladas por año: Junior + Semi-senior + Senior+ empleados
+    y desempleados-buscando, como % de la fuerza laboral encuestada.
+
+    Mismo estilo visual que el resto del dashboard (ver ``line_chart``).
+    """
+    segments = [
+        ("Empleado Junior", "pct_junior", "empleados_junior", SENIORITY_COLORS["Junior"]),
+        ("Empleado Semi-senior", "pct_semisenior", "empleados_semisenior", SENIORITY_COLORS["Semi-senior"]),
+        ("Empleado Senior+", "pct_senior", "empleados_senior", SENIORITY_COLORS["Senior"]),
+        ("Desempleado buscando", "pct_desempleados", "desempleados", "#808B96"),
+    ]
+    fig = go.Figure()
+    for name, pct_col, count_col, color in segments:
+        fig.add_bar(
+            x=agg["anio"],
+            y=agg[pct_col],
+            name=name,
+            marker_color=color,
+            text=[
+                f"{value:.1f}%" if value >= 8 else ""
+                for value in agg[pct_col]
+            ],
+            textposition="inside",
+            textfont=dict(color="white", size=11),
+            customdata=agg[count_col].to_numpy(),
+            hovertemplate=(
+                f"<b>{name} — %{{x}}</b><br>%{{y:.1f}}% de la fuerza laboral<br>"
+                "Encuestados: %{customdata:,}<extra></extra>"
+            ),
+        )
+    years = {int(y) for y in agg["anio"].unique()}
+    if 2020 in years:
+        fig.add_vline(
+            x=2020,
+            line_dash="dot",
+            line_color="#9aa0a6",
+            line_width=1,
+            annotation_text="COVID-19",
+            annotation_position="top left",
+            annotation_font_size=10,
+        )
+    if years & {2022, 2023}:
+        fig.add_vrect(
+            x0=2022,
+            x1=2023,
+            fillcolor="#762A83",
+            opacity=0.08,
+            line_width=1,
+            line_color="#762A83",
+            annotation_text="Surgimiento IA",
+            annotation_position="top left",
+            annotation_font_size=10,
+            annotation_font_color="#762A83",
+        )
+    fig.update_layout(
+        title=dict(text=title, font=dict(size=15)),
+        barmode="stack",
+        height=340,
+        margin=dict(l=10, r=10, t=55, b=10),
+        plot_bgcolor="white",
+        legend_title_text="Situación / seniority",
+    )
+    fig.update_xaxes(dtick=1, showgrid=False, title_text="Año")
+    fig.update_yaxes(
+        range=[0, 100],
+        ticksuffix="%",
+        gridcolor="#e9ecef",
+        zeroline=False,
+        title_text="% de la fuerza laboral encuestada",
+    )
+    return fig
+
+
+def so_labor_composition_table(agg: pd.DataFrame) -> pd.DataFrame:
+    if agg.empty:
+        return pd.DataFrame()
+    return agg[
+        [
+            "anio", "pct_junior", "pct_semisenior", "pct_senior", "pct_desempleados",
+            "empleados_junior", "empleados_semisenior", "empleados_senior",
+            "desempleados", "fuerza_laboral",
+        ]
+    ].sort_values("anio").rename(
+        columns={
+            "anio": "Año",
+            "pct_junior": "% Empleado Junior",
+            "pct_semisenior": "% Empleado Semi-senior",
+            "pct_senior": "% Empleado Senior+",
+            "pct_desempleados": "% Desempleado",
+            "empleados_junior": "Empleados Junior",
+            "empleados_semisenior": "Empleados Semi-senior",
+            "empleados_senior": "Empleados Senior+",
+            "desempleados": "Desempleados",
+            "fuerza_laboral": "Fuerza laboral",
+        }
+    )
+
+
 # ---------------------------------------------------------------------
 # Carga y filtros
 # ---------------------------------------------------------------------
@@ -1447,7 +1812,135 @@ with right:
         )
 
 # ---------------------------------------------------------------------
-# 5. Detalle del último año
+# 5. Stack Overflow: empleados y desempleados por seniority (solo SO)
+# ---------------------------------------------------------------------
+st.subheader("Stack Overflow: empleo y desempleo por nivel de seniority")
+st.caption(
+    "Sección independiente de los filtros globales de arriba y de la serie "
+    "completa 2017–2025 de Stack Overflow. No aplican año, grupo, ocupación, "
+    "exposición ni país del sidebar. El primer gráfico usa el selector de "
+    "seniority de esta sección; el segundo agrupa siempre Junior / "
+    "Semi-senior / Senior+ (Senior, Staff/Lead, Principal y Experto cuentan "
+    "como Senior) y no depende del selector."
+)
+seniority_levels = st.multiselect(
+    "Nivel de seniority (Stack Overflow)",
+    SENIORITY_ORDER,
+    default=SENIORITY_ORDER,
+    key="so_seniority_levels",
+    help="Junior 0–1 años, Semi-senior 2–4, Senior 5–9, Staff/Lead 10–14, Principal 15–19, Experto 20+ (años de experiencia profesional, o de programación si falta). «Sin dato» se excluye siempre.",
+)
+labor_agg = None
+if not seniority_levels:
+    st.warning("Seleccioná al menos un nivel de seniority para ver este gráfico.")
+else:
+    labor_agg = so_labor_force_by_seniority(so_raw, seniority_levels)
+    if labor_agg.empty:
+        st.info("Sin encuestados con seniority y situación laboral clasificables para los niveles elegidos.")
+    else:
+        latest_year = int(labor_agg["anio"].max())
+        latest = labor_agg[labor_agg["anio"] == latest_year]
+        if len(latest) > 1:
+            highest = latest.loc[latest["pct_empleado"].idxmax()]
+            lowest = latest.loc[latest["pct_empleado"].idxmin()]
+            labor_title = (
+                f"SO {latest_year}: empleo {highest['pct_empleado']:.1f}% en "
+                f"{highest['nivel_seniority']} frente a {lowest['pct_empleado']:.1f}% en "
+                f"{lowest['nivel_seniority']} (sobre la fuerza laboral encuestada)"
+            )
+        else:
+            only = latest.iloc[0]
+            labor_title = (
+                f"SO: evolución de {only['nivel_seniority']} — "
+                f"empleo {only['pct_empleado']:.1f}% en {latest_year}"
+            )
+        st.plotly_chart(
+            seniority_labor_chart(labor_agg, labor_title),
+            width="stretch",
+            key="so_seniority_labor",
+        )
+        sd_share = (
+            float((so_raw["nivel_seniority"] == "Sin dato").mean() * 100)
+            if not so_raw.empty
+            else float("nan")
+        )
+        st.caption(
+            "El gráfico muestra % empleados; el % desempleados es su complemento "
+            "exacto (100 − % empleados) y se ve en el tooltip y en la tabla. El eje "
+            "vertical está truncado (no empieza en 0) para que las diferencias sean "
+            "legibles; los valores exactos están en la tabla. "
+            "Empleado = tiempo completo/parcial, «Employed» sin detalle (2025), "
+            "mixto con trabajo o independiente/freelance. Desempleado = sin empleo "
+            "pero buscando trabajo (en 2025 la encuesta solo distingue «Not employed», "
+            "sin detalle de búsqueda). Denominador = empleados + desempleados-buscando: "
+            "estudiantes sin empleo, jubilados, quienes no buscan y sin dato laboral "
+            "quedan fuera (ver «Fuera de la fuerza laboral» en la tabla). "
+            f"Se excluye además seniority «Sin dato» ({sd_share:.1f}% de los encuestados). "
+            "Es una encuesta global autodeclarada, no una tasa oficial de desempleo: "
+            "no es comparable con el empleo formal del BLS ni prueba causalidad de la IA."
+        )
+composition_agg = so_labor_composition(so_raw) if not so_raw.empty else pd.DataFrame()
+if composition_agg.empty:
+    st.info("Sin datos de composición por seniority para el gráfico Junior / Semi-senior / Senior+.")
+else:
+    comp_latest = composition_agg.loc[composition_agg["anio"].idxmax()]
+    comp_title = (
+        f"SO {int(comp_latest['anio'])}: empleados Senior+ {comp_latest['pct_senior']:.1f}%, "
+        f"Semi-senior {comp_latest['pct_semisenior']:.1f}% y Junior {comp_latest['pct_junior']:.1f}% "
+        f"de la fuerza laboral; desempleados {comp_latest['pct_desempleados']:.1f}%"
+    )
+    st.plotly_chart(
+        seniority_composition_chart(composition_agg, comp_title),
+        width="stretch",
+        key="so_seniority_composition",
+    )
+    st.caption(
+        "Cada barra anual suma 100% de la fuerza laboral encuestada con seniority "
+        "conocido: los tres segmentos de color son solo empleados —Junior, "
+        "Semi-senior y Senior+ (Senior, Staff/Lead, Principal y Experto agrupados)— "
+        "y el segmento gris superior son los desempleados que buscan trabajo de "
+        "todos los niveles. Este gráfico no depende del selector de arriba. Las "
+        "participaciones reflejan la composición de la encuesta de cada año, no la "
+        "estructura del mercado laboral."
+    )
+    with st.expander(
+        "Detalle: composición Junior / Semi-senior / Senior+ vs. desempleados por año",
+        expanded=False,
+    ):
+        st.dataframe(
+            so_labor_composition_table(composition_agg),
+            width="stretch",
+            hide_index=True,
+            column_config={
+                "% Empleado Junior": st.column_config.NumberColumn(format="%.1f%%"),
+                "% Empleado Semi-senior": st.column_config.NumberColumn(format="%.1f%%"),
+                "% Empleado Senior+": st.column_config.NumberColumn(format="%.1f%%"),
+                "% Desempleado": st.column_config.NumberColumn(format="%.1f%%"),
+                "Empleados Junior": st.column_config.NumberColumn(format="localized"),
+                "Empleados Semi-senior": st.column_config.NumberColumn(format="localized"),
+                "Empleados Senior+": st.column_config.NumberColumn(format="localized"),
+                "Desempleados": st.column_config.NumberColumn(format="localized"),
+                "Fuerza laboral": st.column_config.NumberColumn(format="localized"),
+            },
+        )
+
+if labor_agg is not None and not labor_agg.empty:
+    st.dataframe(
+        so_seniority_labor_table(labor_agg),
+        width="stretch",
+        hide_index=True,
+        column_config={
+            "Empleados": st.column_config.NumberColumn(format="localized"),
+            "Desempleados (buscando)": st.column_config.NumberColumn(format="localized"),
+            "Fuerza laboral": st.column_config.NumberColumn(format="localized"),
+            "% Empleados": st.column_config.NumberColumn(format="%.1f%%"),
+            "% Desempleados": st.column_config.NumberColumn(format="%.1f%%"),
+            "Fuera de la fuerza laboral": st.column_config.NumberColumn(format="localized"),
+        },
+    )
+
+# ---------------------------------------------------------------------
+# 6. Detalle del último año
 # ---------------------------------------------------------------------
 st.subheader(
     f"Detalle del último año — BLS {bls_latest_year}"
