@@ -7,15 +7,27 @@ uno por fuente: nunca se suman encuestados con empleo formal.
 from __future__ import annotations
 
 import os
+from pathlib import Path
 
 import mysql.connector
 import pandas as pd
-import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 from dotenv import load_dotenv
 
 load_dotenv()
+
+# Serie anual de FRED usada como referencia externa: ingresos brutos del
+# sector de software (miles de USD). Se lee del CSV local porque no forma
+# parte del modelo dimensional BLS / Stack Overflow.
+FRED_INGRESOS_PATH = (
+    Path(__file__).resolve().parent
+    / "data"
+    / "input"
+    / "FRED"
+    / "AIES5112RCT00US.csv"
+)
+FRED_START_YEAR = 2017
 
 st.set_page_config(
     page_title="Empleo IT y Stack Overflow",
@@ -84,20 +96,6 @@ GROUP_ORDER = [
     "Análisis y arquitectura",
     "Otros IT",
 ]
-
-GROUP_COLORS = {
-    "Desarrollo y software": "#2E86AB",
-    "Datos e IA": "#8E44AD",
-    "Infraestructura y redes": "#16A085",
-    "Ciberseguridad": "#C0392B",
-    "Soporte técnico": "#F39C12",
-    "Data Entry": "#6C757D",
-    "Análisis y arquitectura": "#2980B9",
-    "Otros IT": "#7F8C8D",
-    "Gestión IT": "#34495E",
-    "Hardware": "#95A5A6",
-    "No clasificado": "#BDC3C7",
-}
 
 # Niveles de seniority SO (dim_experiencia, orden creciente) y un color
 # estable por nivel para que el filtro multiselección sea legible con
@@ -241,6 +239,43 @@ def load_so() -> pd.DataFrame:
         .fillna("No clasificado")
     )
     return df
+
+
+@st.cache_data(ttl=3600)
+def load_fred_ingresos() -> pd.DataFrame:
+    """Serie anual de ingresos brutos de software publicada por FRED.
+
+    El CSV trae dos columnas: ``observation_date`` y el identificador de la
+    serie (``AIES5112RCT00US``). La variación interanual se calcula sobre la
+    serie completa antes de filtrar, para que el primer año mostrado en el
+    gráfico tenga su año base disponible.
+    """
+    empty = pd.DataFrame(
+        columns=["anio", "ingresos_miles_usd", "variacion_yoy_pct"]
+    )
+    if not FRED_INGRESOS_PATH.exists():
+        return empty
+
+    raw = pd.read_csv(FRED_INGRESOS_PATH)
+    if raw.empty or len(raw.columns) < 2:
+        return empty
+
+    date_col = raw.columns[0]
+    value_col = raw.columns[1]
+    out = pd.DataFrame(
+        {
+            "anio": pd.to_datetime(raw[date_col], errors="coerce").dt.year,
+            "ingresos_miles_usd": pd.to_numeric(raw[value_col], errors="coerce"),
+        }
+    )
+    out = out.dropna().sort_values("anio").reset_index(drop=True)
+    if out.empty:
+        return empty
+    out["anio"] = out["anio"].astype(int)
+    out["variacion_yoy_pct"] = (
+        out["ingresos_miles_usd"].pct_change(fill_method=None) * 100
+    )
+    return out
 
 
 # ---------------------------------------------------------------------
@@ -650,153 +685,387 @@ def render_chart(fig: go.Figure, key: str) -> None:
     )
 
 
-def bls_scatter_chart(df: pd.DataFrame) -> go.Figure:
-    scatter = (
-        df.groupby(
-            [
-                "codigo_ocupacion",
-                "nombre_ocupacion",
-                "grupo_ocupacional",
-                "nivel_exposicion",
-                "puntaje_exposicion_ia",
-            ],
-            as_index=False,
+def _dot_thousands(value) -> str:
+    """Formato de miles con punto, como en la serie original de FRED."""
+    return f"{float(value):,.0f}".replace(",", ".")
+
+
+def fred_ingresos_chart(df: pd.DataFrame) -> go.Figure:
+    """Barras de ingresos brutos con variación interanual superpuesta.
+
+    Reproduce el estilo del gráfico de referencia: barras azules con su
+    valor dentro, línea roja de variación interanual en el eje derecho,
+    intervalo 2020–2021 sombreado, inicio de 2023 marcado y etiquetas
+    numéricas en cajas para cada variación.
+    """
+    years = df["anio"].astype(int).tolist()
+    values = df["ingresos_miles_usd"].astype(float).tolist()
+    yoy = (
+        df[df["anio"] >= FRED_START_YEAR]
+        .dropna(subset=["variacion_yoy_pct"])
+        .copy()
+    )
+
+    fig = go.Figure()
+
+    # Intervalo 2020–2021 (pandemia) resaltado detrás de las barras.
+    fig.add_vrect(
+        x0=2019.5,
+        x1=2021.5,
+        fillcolor="#FFF2CC",
+        opacity=0.75,
+        layer="below",
+        line_width=0,
+    )
+
+    fig.add_trace(
+        go.Bar(
+            x=years,
+            y=values,
+            name="Ingresos brutos (miles de USD)",
+            marker=dict(
+                color="#4472C4",
+                line=dict(color="#2F5597", width=1),
+            ),
+            text=[_dot_thousands(value) for value in values],
+            textposition="inside",
+            insidetextanchor="start",
+            textangle=-90,
+            textfont=dict(family=CHART_FONT, size=8.5, color="#DDE6F7"),
+            cliponaxis=False,
+            hovertemplate=(
+                "<b>%{x}</b><br>Ingresos brutos: "
+                "%{y:,.0f} miles de USD<extra></extra>"
+            ),
+            legendrank=4,
         )
-        .agg(
-            empleo_promedio=("empleo_total", "mean"),
-            salario_mediano=("salario_anual_mediano", "mean"),
+    )
+
+    if not yoy.empty:
+        fig.add_trace(
+            go.Scatter(
+                x=yoy["anio"],
+                y=yoy["variacion_yoy_pct"],
+                mode="lines+markers",
+                name="Variación interanual (% YoY)",
+                yaxis="y2",
+                line=dict(color="#E03131", width=2),
+                marker=dict(
+                    symbol="diamond",
+                    size=10,
+                    color="#E03131",
+                    line=dict(color="#B91C1C", width=1),
+                ),
+                hovertemplate=(
+                    "<b>%{x}</b><br>Variación interanual: "
+                    "%{y:+.2f}%<extra></extra>"
+                ),
+                legendrank=3,
+            )
         )
-        .dropna(subset=["puntaje_exposicion_ia", "empleo_promedio", "salario_mediano"])
+
+        for row in yoy.itertuples(index=False):
+            fig.add_annotation(
+                x=int(row.anio),
+                y=float(row.variacion_yoy_pct),
+                yref="y2",
+                text=f"{row.variacion_yoy_pct:+.2f}%".replace(".", ","),
+                showarrow=False,
+                yshift=16,
+                font=dict(family=CHART_FONT, size=9.5, color="#B91C1C"),
+                bgcolor="white",
+                bordercolor="#E03131",
+                borderwidth=1,
+                borderpad=2,
+            )
+
+    # Referencia explícita del 0% de variación interanual.
+    fig.add_hline(
+        y=0,
+        yref="y2",
+        line_color="#111111",
+        line_width=1,
     )
-    fig = px.scatter(
-        scatter,
-        x="puntaje_exposicion_ia",
-        y="empleo_promedio",
-        color="grupo_ocupacional",
-        symbol="nivel_exposicion",
-        hover_name="nombre_ocupacion",
-        size="salario_mediano",
-        color_discrete_map=GROUP_COLORS,
-        labels={
-            "puntaje_exposicion_ia": "Puntaje de exposición IA",
-            "empleo_promedio": "Empleo promedio",
-            "grupo_ocupacional": "Grupo",
-            "nivel_exposicion": "Exposición",
-        },
+    fig.add_annotation(
+        x=1,
+        xref="paper",
+        y=0,
+        yref="y2",
+        text="0,0% variación interanual",
+        showarrow=False,
+        xanchor="right",
+        yanchor="bottom",
+        font=dict(family=CHART_FONT, size=9, color="#008B8B"),
+        bgcolor="rgba(255,255,255,0.75)",
     )
-    fig.update_traces(
-        marker=dict(line=dict(width=1, color="white"), opacity=0.9),
-        hovertemplate=(
-            "<b>%{hovertext}</b><br>Exposición: %{x:.2f}<br>"
-            "Empleo promedio: %{y:,.0f}<extra></extra>"
-        ),
+
+    # Inicio del ciclo de adopción masiva de IA generativa.
+    fig.add_vline(
+        x=2023,
+        line_dash="dash",
+        line_color="#2E7D32",
+        line_width=1.5,
+        annotation_text="Inicio 2023",
+        annotation_position="top right",
+        annotation_font=dict(family=CHART_FONT, size=9.5, color="#2E7D32"),
+        annotation_bgcolor="#E8F5E9",
+        annotation_bordercolor="#2E7D32",
+        annotation_borderwidth=1,
     )
+
+    # Etiqueta del intervalo 2020–2021 con flechas en ambos extremos.
+    fig.add_annotation(
+        x=2020.5,
+        y=0.975,
+        yref="paper",
+        text="Intervalo 2020 - 2021",
+        showarrow=False,
+        yanchor="bottom",
+        font=dict(family=CHART_FONT, size=9.5, color="#7A5C00"),
+        bgcolor="rgba(255,242,204,0.95)",
+        borderpad=2,
+    )
+    for offset in (-58, 58):
+        fig.add_annotation(
+            x=2020.5,
+            y=0.975,
+            yref="paper",
+            text="",
+            showarrow=True,
+            arrowhead=2,
+            arrowsize=1,
+            arrowcolor="#B8860B",
+            ax=offset,
+            ay=0,
+        )
+
+    # Entradas de leyenda sin datos (sombreado y línea de referencia).
+    fig.add_trace(
+        go.Bar(
+            x=[None],
+            y=[None],
+            name="Intervalo 2020 - 2021",
+            marker=dict(color="#FFF2CC", line=dict(color="#E5C100", width=1)),
+            hoverinfo="skip",
+            legendrank=1,
+        )
+    )
+    fig.add_trace(
+        go.Scatter(
+            x=[None],
+            y=[None],
+            mode="lines",
+            name="0% variación interanual",
+            line=dict(color="#111111", width=1.2),
+            hoverinfo="skip",
+            legendrank=2,
+        )
+    )
+
+    left_ticks = list(range(0, 800_000_001, 100_000_000))
+    right_ticks = [0, 5, 10, 15, 20]
+
     fig.update_layout(
         template="plotly_white",
-        title=dict(
-            text="BLS: exposición a IA y empleo promedio por ocupación",
-            font=dict(family=CHART_FONT, size=15, color=INK),
-            x=0.01,
-            xanchor="left",
-        ),
-        height=420,
-        margin=dict(l=10, r=16, t=84, b=10),
+        height=440,
+        margin=dict(l=10, r=16, t=82, b=10),
         font=dict(family=CHART_FONT, size=12.5),
-        hovermode="closest",
+        hovermode="x unified",
         hoverlabel=dict(
             bgcolor="white",
             bordercolor=AXIS_LINE,
             font=dict(family=CHART_FONT, size=12.5, color=INK),
         ),
+        bargap=0.35,
+        showlegend=True,
         legend=dict(
-            title=dict(text="Grupo", font=dict(size=11, color="#344054")),
-            font=dict(size=10.5),
-            bgcolor="rgba(0,0,0,0)",
+            orientation="h",
+            yanchor="bottom",
+            y=1.02,
+            xanchor="left",
+            x=0,
+            bgcolor="white",
+            bordercolor="#D0D7E5",
+            borderwidth=1,
+            font=dict(family=CHART_FONT, size=10),
+            traceorder="normal",
         ),
-        uirevision="bls-scatter",
+        xaxis=dict(
+            dtick=1,
+            showgrid=False,
+            zeroline=False,
+            automargin=True,
+            range=[min(years) - 0.6, max(years) + 0.6],
+            tickfont=dict(size=12.5, color="#344054"),
+            title=None,
+        ),
+        yaxis=dict(
+            title=dict(
+                text="Ingresos brutos (miles de USD)",
+                font=dict(size=12, color="#344054"),
+            ),
+            range=[0, 800_000_000],
+            tickmode="array",
+            tickvals=left_ticks,
+            ticktext=[_dot_thousands(value) for value in left_ticks],
+            gridcolor=GRID,
+            zeroline=False,
+            automargin=True,
+            tickfont=dict(size=11.5, color="#344054"),
+        ),
+        yaxis2=dict(
+            title=dict(
+                text="Variación interanual (% YoY)",
+                font=dict(size=12, color="#B45309"),
+            ),
+            overlaying="y",
+            side="right",
+            range=[0, 20],
+            tickmode="array",
+            tickvals=right_ticks,
+            ticktext=[
+                f"{value:.1f}%".replace(".", ",") for value in right_ticks
+            ],
+            showgrid=False,
+            zeroline=False,
+            automargin=True,
+            tickfont=dict(size=11.5, color="#B45309"),
+        ),
+        uirevision="fred-ingresos",
     )
-    fig.update_xaxes(showgrid=False, automargin=True,
-                     tickfont=dict(size=12.5, color="#344054"))
-    fig.update_yaxes(gridcolor=GRID, zeroline=False, automargin=True,
-                     tickfont=dict(size=12.5, color="#344054"))
     return fig
 
 
-def so_scatter_chart(
-    df: pd.DataFrame, min_encuestados: int = 25
-) -> go.Figure | None:
-    ai = df[df["usa_ia"].notna()].copy()
-    if ai.empty:
-        return None
+def it_vs_software_chart(
+    it_yoy: pd.DataFrame, fred_yoy: pd.DataFrame
+) -> go.Figure:
+    """Compara la variación interanual del empleo IT y de los ingresos.
 
-    scatter = (
-        ai.groupby(["nombre_rol", "grupo_comparativo"], as_index=False)
-        .agg(
-            encuestados=("nombre_rol", "size"),
-            pct_usa_ia=("usa_ia", "mean"),
-            salario_mediano=("salario_usd_anual_limpio", "median"),
+    Ambas series se expresan como porcentaje de cambio contra el año previo
+    y comparten el mismo eje para mostrar las «dos velocidades» del sector.
+    """
+    fig = go.Figure()
+
+    fig.add_trace(
+        go.Scatter(
+            x=it_yoy["anio"],
+            y=it_yoy["var_yoy_pct"],
+            mode="lines+markers+text",
+            name="Empleo IT (BLS)",
+            line=dict(color="#2E75B6", width=2),
+            marker=dict(size=7, color="#2E75B6"),
+            text=[
+                f"{value:+.1f}%".replace(".", ",")
+                for value in it_yoy["var_yoy_pct"]
+            ],
+            textposition="top center",
+            textfont=dict(family=CHART_FONT, size=9, color="#2E75B6"),
+            hovertemplate=(
+                "<b>%{x}</b><br>Empleo IT: %{y:+.1f}%<extra></extra>"
+            ),
         )
     )
-    scatter = scatter[scatter["encuestados"] >= min_encuestados].copy()
-    if scatter.empty:
-        return None
+    fig.add_trace(
+        go.Scatter(
+            x=fred_yoy["anio"],
+            y=fred_yoy["variacion_yoy_pct"],
+            mode="lines+markers+text",
+            name="Ingresos editores de software (AIES)",
+            line=dict(color="#C0392B", width=2),
+            marker=dict(size=7, color="#C0392B"),
+            text=[
+                f"{value:+.1f}%".replace(".", ",")
+                for value in fred_yoy["variacion_yoy_pct"]
+            ],
+            textposition="top center",
+            textfont=dict(family=CHART_FONT, size=9, color="#C0392B"),
+            hovertemplate=(
+                "<b>%{x}</b><br>Ingresos de software: "
+                "%{y:+.1f}%<extra></extra>"
+            ),
+        )
+    )
 
-    scatter["pct_usa_ia"] *= 100
-    scatter["tamano"] = scatter["salario_mediano"].fillna(
-        scatter["salario_mediano"].median()
+    # Referencia del 0%: separa crecimiento de caída.
+    fig.add_hline(
+        y=0,
+        line_dash="dash",
+        line_color="#98A2B3",
+        line_width=1,
     )
-    if scatter["tamano"].isna().all():
-        scatter["tamano"] = 1
 
-    fig = px.scatter(
-        scatter,
-        x="pct_usa_ia",
-        y="encuestados",
-        color="grupo_comparativo",
-        hover_name="nombre_rol",
-        size="tamano",
-        color_discrete_map=GROUP_COLORS,
-        labels={
-            "pct_usa_ia": "% que usa IA",
-            "encuestados": "Encuestados",
-            "grupo_comparativo": "Grupo",
-        },
-    )
-    fig.update_traces(
-        marker=dict(line=dict(width=1, color="white"), opacity=0.9),
-        hovertemplate=(
-            "<b>%{hovertext}</b><br>Usa IA: %{x:.1f}%<br>"
-            "Encuestados: %{y:,.0f}<extra></extra>"
-        ),
-    )
+    all_years = set(it_yoy["anio"]) | set(fred_yoy["anio"])
+    for year, label in [(2020, "COVID-19"), (2023, "IA generativa")]:
+        if year in all_years:
+            fig.add_vline(
+                x=year,
+                line_dash="dash",
+                line_color="#C4C4C4",
+                line_width=1,
+                annotation_text=label,
+                annotation_position="top",
+                annotation_font=dict(
+                    family=CHART_FONT, size=9, color="#8A8A8A"
+                ),
+            )
+
+    min_year = min(all_years) if all_years else 2017
+    max_year = max(all_years | {2025})
+    all_values = pd.concat(
+        [it_yoy["var_yoy_pct"], fred_yoy["variacion_yoy_pct"]],
+        ignore_index=True,
+    ).dropna()
+    y_min, y_max = -5, 20
+    if not all_values.empty:
+        y_min = min(y_min, int(all_values.min()) - 1)
+        y_max = max(y_max, int(all_values.max()) + 2)
     fig.update_layout(
         template="plotly_white",
-        title=dict(
-            text="Stack Overflow: uso de IA y encuestados por rol",
-            font=dict(family=CHART_FONT, size=15, color=INK),
-            x=0.01,
-            xanchor="left",
-        ),
-        height=420,
-        margin=dict(l=10, r=16, t=84, b=10),
+        height=430,
+        margin=dict(l=10, r=16, t=30, b=64),
         font=dict(family=CHART_FONT, size=12.5),
-        hovermode="closest",
+        hovermode="x unified",
         hoverlabel=dict(
             bgcolor="white",
             bordercolor=AXIS_LINE,
             font=dict(family=CHART_FONT, size=12.5, color=INK),
         ),
+        showlegend=True,
         legend=dict(
-            title=dict(text="Grupo", font=dict(size=11, color="#344054")),
-            font=dict(size=10.5),
+            orientation="h",
+            yanchor="top",
+            y=-0.16,
+            xanchor="left",
+            x=0,
             bgcolor="rgba(0,0,0,0)",
+            font=dict(family=CHART_FONT, size=10),
         ),
-        uirevision="so-scatter",
+        xaxis=dict(
+            dtick=1,
+            showgrid=True,
+            gridcolor="#F2F4F7",
+            zeroline=False,
+            automargin=True,
+            range=[max(2017, min_year) - 0.4, max_year + 0.4],
+            tickfont=dict(size=12, color="#344054"),
+            title=None,
+        ),
+        yaxis=dict(
+            title=dict(
+                text="Variación interanual (%)",
+                font=dict(size=12, color="#344054"),
+            ),
+            range=[y_min, y_max],
+            tickmode="array",
+            tickvals=[0, 5, 10, 15],
+            ticktext=["+0%", "+5%", "+10%", "+15%"],
+            gridcolor=GRID,
+            zeroline=False,
+            automargin=True,
+            tickfont=dict(size=12, color="#344054"),
+        ),
+        uirevision="it-vs-ingresos-software",
     )
-    fig.update_xaxes(ticksuffix="%", range=[0, 100], showgrid=False,
-                     automargin=True, tickfont=dict(size=12.5, color="#344054"))
-    fig.update_yaxes(gridcolor=GRID, zeroline=False, automargin=True,
-                     tickfont=dict(size=12.5, color="#344054"))
     return fig
 
 
@@ -1773,34 +2042,117 @@ else:
                         )
 
 # ---------------------------------------------------------------------
-# 4. IA: exposición BLS vs. uso declarado SO
+# 4. FRED: ingresos brutos del software y variación interanual
 # ---------------------------------------------------------------------
-st.subheader("Exposición a IA y empleo (BLS) frente a uso de IA y encuestados (SO)")
-left, right = st.columns(2)
-
-with left:
-    render_chart(bls_scatter_chart(bls_filtered), "bls_scatter")
+fred_ingresos = load_fred_ingresos()
+if fred_ingresos.empty:
+    st.subheader("Ingresos brutos del sector de software y variación interanual")
+    st.info(
+        "No se encontró el CSV de FRED en "
+        f"`{FRED_INGRESOS_PATH}`. Verificá que exista "
+        "`data/input/FRED/AIES5112RCT00US.csv`."
+    )
+else:
+    fred_first = fred_ingresos.iloc[0]
+    fred_last = fred_ingresos.iloc[-1]
+    fred_total_growth = (
+        (float(fred_last["ingresos_miles_usd"]) / float(fred_first["ingresos_miles_usd"]) - 1)
+        * 100
+    )
+    fred_last_yoy = float(fred_last["variacion_yoy_pct"])
+    st.subheader(
+        f"Ingresos brutos de software: {_dot_thousands(fred_last['ingresos_miles_usd'])} "
+        f"miles de USD en {int(fred_last['anio'])} "
+        f"({fred_last_yoy:+.1f}% interanual; {fred_total_growth:+.1f}% desde "
+        f"{int(fred_first['anio'])})"
+    )
+    render_chart(fred_ingresos_chart(fred_ingresos), "fred_ingresos")
     st.caption(
-        "Cada punto es una ocupación. El tamaño representa el salario mediano."
+        "Fuente: FRED, serie AIES5112RCT00US — «Software Publishers, All "
+        "Establishments: Revenue» (U.S. Census Bureau), valores anuales en "
+        "miles de USD. Las barras cubren todo el CSV disponible (2013–2024); "
+        "la variación interanual se superpone desde 2017. El CSV no incluye "
+        "2025, por lo que no se proyecta ese año. El sombreado marca el "
+        "intervalo 2020–2021 y la línea verde, el inicio de 2023."
     )
 
-with right:
-    so_scatter = so_scatter_chart(so_filtered)
-    if so_scatter is None:
+# ---------------------------------------------------------------------
+# 5. Empleo IT vs. ingresos de software: dos velocidades
+# ---------------------------------------------------------------------
+st.markdown(
+    """
+    <div style="background:#111111;color:#ffffff;padding:10px 14px;
+                font-size:20px;font-weight:700;line-height:1.2;
+                margin:8px 0 0 0;">
+        Empleo IT vs. ingresos de editores de software: dos velocidades
+    </div>
+    """,
+    unsafe_allow_html=True,
+)
+
+if fred_ingresos.empty:
+    st.info(
+        "No se puede comparar el empleo IT con los ingresos de software "
+        "porque falta el CSV de FRED."
+    )
+else:
+    it_employment = (
+        bls_raw.groupby("anio", as_index=False)["empleo_total"]
+        .sum()
+        .sort_values("anio")
+    )
+    it_employment["var_yoy_pct"] = (
+        it_employment["empleo_total"].pct_change(fill_method=None) * 100
+    )
+    it_yoy = it_employment[
+        it_employment["anio"] >= FRED_START_YEAR
+    ].dropna(subset=["var_yoy_pct"]).copy()
+    fred_yoy = fred_ingresos[
+        fred_ingresos["anio"] >= FRED_START_YEAR
+    ].dropna(subset=["variacion_yoy_pct"]).copy()
+
+    if it_yoy.empty or fred_yoy.empty:
         st.info(
-            "Stack Overflow no tiene datos de uso de IA para los años "
-            "seleccionados (se releva desde 2023)."
+            "No hay suficientes años para calcular la variación interanual "
+            "de ambas series."
         )
     else:
-        render_chart(so_scatter, "so_scatter")
+        common_years = set(it_yoy["anio"]) & set(fred_yoy["anio"])
+        if common_years:
+            compare_year = max(common_years)
+            it_value = float(
+                it_yoy.loc[
+                    it_yoy["anio"] == compare_year, "var_yoy_pct"
+                ].iloc[0]
+            )
+            fred_value = float(
+                fred_yoy.loc[
+                    fred_yoy["anio"] == compare_year, "variacion_yoy_pct"
+                ].iloc[0]
+            )
+            st.markdown(
+                "<div style='color:#475467;font-size:13px;margin:8px 0 2px;'>"
+                f"Dos velocidades: ingresos de software "
+                f"{fred_value:+.1f}% vs. empleo IT {it_value:+.1f}% en "
+                f"{compare_year}."
+                "</div>",
+                unsafe_allow_html=True,
+            )
+
+        render_chart(
+            it_vs_software_chart(it_yoy, fred_yoy), "it_vs_software"
+        )
         st.caption(
-            "Cada punto es un rol con al menos 25 encuestados. El eje X es "
-            "uso declarado de IA, no la exposición del BLS. El tamaño "
-            "representa el salario mediano."
+            "Empleo IT: suma del empleo de todas las ocupaciones IT del BLS "
+            "(grupo SOC 15 + Data Entry), sin los filtros del sidebar. "
+            "Ingresos: FRED AIES5112RCT00US. La variación del empleo BLS "
+            f"comienza en {int(it_yoy['anio'].min())}; la de ingresos, en "
+            f"{int(fred_yoy['anio'].min())}. Es una comparación de ritmos "
+            "anuales, no una relación causal."
         )
 
 # ---------------------------------------------------------------------
-# 5. Stack Overflow: empleados y desempleados por seniority (solo SO)
+# 6. Stack Overflow: empleados y desempleados por seniority (solo SO)
 # ---------------------------------------------------------------------
 st.subheader("Stack Overflow: empleo y desempleo por nivel de seniority")
 st.caption(
@@ -1928,7 +2280,7 @@ if labor_agg is not None and not labor_agg.empty:
     )
 
 # ---------------------------------------------------------------------
-# 6. Detalle del último año
+# 7. Detalle del último año
 # ---------------------------------------------------------------------
 st.subheader(
     f"Detalle del último año — BLS {bls_latest_year}"

@@ -8,6 +8,7 @@ Tambien incluye phpmyadmin para ver la base de datos desde una interfaz, se acce
 ```text
 TpFinalTABI/
   data/input/                  # archivos alternativos; el TP ya incluye los XLSX en la raíz
+  data/input/FRED/             # serie de ingresos de software (FRED, versionada con Git LFS)
   sql/01_schema.sql            # base, dimensiones, hechos y vistas
   src/etl.py                   # extracción, transformación y carga
   docker-compose.yml           # MySQL y phpMyAdmin
@@ -19,7 +20,30 @@ TpFinalTABI/
 
 ## Preparación
 
-1. Dejar los archivos anuales OESM en la raíz del proyecto (como están distribuidos en este TP) o copiarlos dentro de `data/input/`. El ETL detecta nombres como `all_data_M_2025.xlsx` y `state_M2017_dl.xlsx`.
+1. **Instalar Git LFS y descargar los CSV reales (obligatorio).** Los archivos `results{año}.csv` y los CSV de `data/input/FRED/` están versionados con Git LFS (ver `.gitattributes`). Si no se descargan con LFS, Git deja punteros de texto en lugar de los datos y el ETL/dashboard fallan.
+
+   Instalación de Git LFS:
+   - **Windows:** `winget install --id GitHub.GitLFS -e` (o descargarlo desde [git-lfs.com](https://git-lfs.com)).
+   - **macOS:** `brew install git-lfs`.
+   - **Debian/Ubuntu:** `sudo apt install git-lfs`.
+
+   Inicializar LFS una sola vez por usuario y descargar los objetos:
+
+   ```bash
+   git lfs install
+   git lfs fetch
+   git lfs pull
+   ```
+
+   `git lfs fetch` descarga los objetos LFS y `git lfs pull` además reemplaza los punteros del working tree por el contenido real. Si ya clonaste el repositorio sin LFS, ejecutá igualmente los tres comandos.
+
+   Verificar que los CSV tengan su tamaño real (decenas o cientos de MB), no unos pocos bytes con texto `version https://git-lfs.github.com/spec/v1`:
+
+   ```bash
+   git lfs ls-files
+   git lfs status
+   ```
+
 2. Crear un entorno virtual e instalar dependencias:
 
 ```powershell
@@ -44,7 +68,7 @@ Para levantar también la interfaz:
 docker compose up -d --build dashboard
 ```
 
-El dashboard queda disponible en [http://localhost:8501](http://localhost:8501). Incluye filtros por año, grupo ocupacional, ocupación y exposición a IA, además de evolución del empleo, salarios, dispersión IA-empleo y detalle tabular.
+El dashboard queda disponible en [http://localhost:8501](http://localhost:8501). Incluye filtros por año, grupo ocupacional, ocupación y exposición a IA, además de evolución del empleo, salarios, ingresos brutos de software (FRED), comparación de dos velocidades y detalle tabular.
 
 4. Activar el entorno virtual e instalar dependencias si todavía no se hizo:
 
@@ -157,7 +181,8 @@ python src/etl.py --years 2023-2025       # limita ambas fuentes
 - Empleo IT por año (BLS) y encuestados IT por año (Stack Overflow).
 - Salario mediano por año (BLS) y salario mediano declarado (Stack Overflow).
 - Por grupo ocupacional: empleo y salario BLS junto a encuestados y salario SO.
-- Dispersión de exposición a IA y empleo (BLS) junto a uso declarado de IA y encuestados por rol (SO).
+- Ingresos brutos del sector de software (FRED, serie `AIES5112RCT00US`) con su variación interanual superpuesta.
+- Comparación de la variación interanual del empleo IT (BLS) y de los ingresos de software (FRED): dos velocidades del sector.
 - Detalle del último año: ocupaciones BLS y roles SO.
 
 Reglas de la comparación:
@@ -167,6 +192,7 @@ Reglas de la comparación:
 - Los gráficos SO muestran únicamente perfiles homologados a los grupos IT seleccionados. El hecho `fact_so_respuesta` conserva todas las filas de la encuesta, pero los perfiles sin equivalente IT no se mezclan con las cifras del BLS.
 - Nunca se suman encuestados con empleo formal. Los encuestados son respuestas únicas; el empleo BLS son puestos de trabajo.
 - El salario SO usa empleados tiempo completo con `salario_usd_anual_limpio` no nulo y outliers excluidos. La serie salarial comienza en 2019.
+- El gráfico de «dos velocidades» usa la serie completa de empleo IT (sin los filtros del sidebar) para comparar el ritmo general del sector con los ingresos de software de FRED.
 - Las líneas verticales marcan 2020 (pandemia) y 2023 (IA generativa). El salario BLS de 2017 se señala como estimación.
 
 ## Nota sobre 2017
