@@ -29,6 +29,59 @@ st.set_page_config(
 BLS_COLOR = "#1f77b4"
 SO_COLOR = "#e07a1f"
 
+# Estética e interacción comunes a todos los gráficos Plotly.
+CHART_FONT = "Inter, 'Segoe UI', system-ui, -apple-system, sans-serif"
+INK = "#101828"
+GRAY = "#667085"
+GRID = "#eef2f6"
+AXIS_LINE = "#e4e7ec"
+
+PLOTLY_CONFIG = {
+    "scrollZoom": True,          # zoom con la rueda del mouse
+    "displaylogo": False,
+    "responsive": True,
+    "doubleClick": "reset",      # doble clic restablece la vista
+    "modeBarButtonsToRemove": ["lasso2d", "select2d", "autoScale2d"],
+    "toImageButtonOptions": {
+        "format": "png",
+        "filename": "tabi_dashboard",
+        "scale": 2,
+    },
+}
+
+# Aparición suave del gráfico (sin fill-mode: si no corre, igual queda visible).
+st.markdown(
+    """
+    <style>
+    @keyframes tabi-chart-in {
+        from { opacity: 0; transform: translateY(8px); }
+        to   { opacity: 1; transform: translateY(0); }
+    }
+    div[data-testid="stPlotlyChart"] {
+        animation: tabi-chart-in .4s ease-out;
+    }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
+
+
+
+# Datos CPI-U del BLS (Base 2025: CPI 2025 = 321.943)
+# Fuente: BLS CPI-U annual average. Usamos base 2025 para salarios reales.
+CPI_U = {
+    2017: 245.120,
+    2018: 251.107,
+    2019: 255.657,
+    2020: 258.811,
+    2021: 270.970,
+    2022: 292.655,
+    2023: 304.702,
+    2024: 313.689,
+    2025: 321.943,  # CPI-U 2025 (base para salarios reales)
+}
+
+CPI_RATIO_2025 = {y: CPI_U[2025] / CPI_U[y] for y in sorted(CPI_U.keys())}
 GROUP_ORDER = [
     "Desarrollo y software",
     "Datos e IA",
@@ -303,28 +356,96 @@ def filter_so(df: pd.DataFrame, years: list[int], groups: list[str], countries: 
 # ---------------------------------------------------------------------
 # Gráficos reutilizables
 # ---------------------------------------------------------------------
+def compact_int(value) -> str:
+    """Etiqueta compacta de conteos: 950K, 1.2M."""
+    if value is None or pd.isna(value):
+        return ""
+    value = float(value)
+    if abs(value) >= 1_000_000:
+        return f"{value / 1_000_000:.1f}M"
+    if abs(value) >= 1_000:
+        return f"{value / 1_000:.0f}K"
+    return f"{value:,.0f}"
+
+
+def compact_money(value) -> str:
+    """Etiqueta compacta de salarios: US$ 85K, US$ 1.1M."""
+    if value is None or pd.isna(value):
+        return ""
+    value = float(value)
+    if abs(value) >= 1_000_000:
+        return f"US$ {value / 1_000_000:.1f}M"
+    if abs(value) >= 1_000:
+        return f"US$ {value / 1_000:.0f}K"
+    return f"US$ {value:,.0f}"
+
+
+def _axis_range(values, leave_room: bool = False) -> list[float]:
+    """Rango con aire para que las etiquetas de los puntos no se recorten."""
+    clean = [float(v) for v in pd.Series(list(values)).dropna().tolist()]
+    if not clean:
+        return [0, 1]
+    lo, hi = min(clean), max(clean)
+    span = hi - lo if hi > lo else max(abs(hi) * 0.1, 1.0)
+    bottom = lo - span * 0.24
+    top = hi + span * (0.34 if leave_room else 0.18)
+    return [bottom, top]
+
+
+def _secondary_range(values) -> list[float]:
+    """Rango del eje de variación: siempre incluye el 0% con aire."""
+    clean = [float(v) for v in pd.Series(list(values)).dropna().tolist()] + [0.0]
+    lo, hi = min(clean), max(clean)
+    span = hi - lo if hi > lo else 1.0
+    return [lo - span * 0.32, hi + span * 0.32]
+
+
 def add_milestones(fig: go.Figure, years) -> None:
     years = {int(y) for y in years}
     if 2020 in years:
         fig.add_vline(
             x=2020,
             line_dash="dot",
-            line_color="#9aa0a6",
+            line_color="#98a2b3",
             line_width=1,
             annotation_text="COVID-19",
             annotation_position="top left",
-            annotation_font_size=10,
+            annotation_font=dict(size=10, color=GRAY, family=CHART_FONT),
+            annotation_bgcolor="rgba(255,255,255,0.78)",
         )
     if 2023 in years:
         fig.add_vline(
             x=2023,
             line_dash="dot",
-            line_color="#9aa0a6",
+            line_color="#98a2b3",
             line_width=1,
             annotation_text="IA generativa",
             annotation_position="top right",
-            annotation_font_size=10,
+            annotation_font=dict(size=10, color=GRAY, family=CHART_FONT),
+            annotation_bgcolor="rgba(255,255,255,0.78)",
         )
+
+
+def _reveal_frames(traces: list[dict], frame_years: list) -> list[go.Frame]:
+    """Frames que dibujan las series punto a punto (efecto de trazo animado)."""
+    frames = []
+    for current in frame_years:
+        data = []
+        for tr in traces:
+            mask = [value <= current for value in tr["x"]]
+            data.append(
+                go.Scatter(
+                    x=[v for v, keep in zip(tr["x"], mask) if keep],
+                    y=[v for v, keep in zip(tr["y"], mask) if keep],
+                    text=(
+                        [v for v, keep in zip(tr["text"], mask) if keep]
+                        if tr["text"] is not None
+                        else None
+                    ),
+                )
+            )
+        frames.append(go.Frame(data=data, name=str(current)))
+    return frames
 
 
 def line_chart(
@@ -337,30 +458,208 @@ def line_chart(
     hover_label: str,
     value_prefix: str = "",
     years: list[int] | None = None,
+    value_formatter=None,
+    secondary: pd.DataFrame | None = None,
+    secondary_y: str | None = None,
+    secondary_label: str = "Variación interanual",
+    secondary_color: str = SO_COLOR,
 ) -> go.Figure:
-    fig = px.line(df, x=x, y=y, markers=True, color_discrete_sequence=[color])
-    fig.update_traces(
-        line=dict(width=3),
-        marker=dict(size=8),
-        hovertemplate=(
-            f"<b>%{{x}}</b><br>{hover_label}: "
-            f"{value_prefix}%{{y:,.0f}}<extra></extra>"
+    """Serie temporal simple, con etiquetas, zoom con rueda y animación.
+
+    Si ``secondary`` se pasa, agrega la variación interanual en el eje derecho,
+    marca explícitamente el 0% y etiqueta cada variación.
+    """
+    df = df.sort_values(x)
+    xs = df[x].tolist()
+    ys = df[y].tolist()
+    labels = [value_formatter(v) for v in ys] if value_formatter else None
+
+    fig = go.Figure()
+    fig.add_trace(
+        go.Scatter(
+            x=xs,
+            y=ys,
+            mode="lines+markers+text" if labels else "lines+markers",
+            name=y_title,
+            line=dict(color=color, width=3),
+            marker=dict(
+                size=6,
+                color=color,
+                line=dict(color="white", width=1),
+            ),
+            text=labels,
+            textposition="top center",
+            textfont=dict(family=CHART_FONT, size=9, color="#344054"),
+            cliponaxis=False,
+            hovertemplate=(
+                f"<b>%{{x}}</b><br>{hover_label}: "
+                f"{value_prefix}%{{y:,.0f}}<extra></extra>"
+            ),
+        )
+    )
+
+    frame_traces = [dict(x=xs, y=ys, text=labels)]
+
+    if secondary is not None and secondary_y and not secondary.empty:
+        sec = secondary.sort_values(x)
+        sxs = sec[x].tolist()
+        sys_ = sec[secondary_y].tolist()
+
+        fig.add_trace(
+            go.Scatter(
+                x=sxs,
+                y=sys_,
+                mode="lines+markers",
+                name=secondary_label,
+                yaxis="y2",
+                line=dict(
+                    color=secondary_color,
+                    width=1.8,
+                    dash="dot",
+                    shape="spline",
+                    smoothing=0.5,
+                ),
+                marker=dict(
+                    size=5.5,
+                    color=secondary_color,
+                    symbol="diamond",
+                    line=dict(color="white", width=1),
+                ),
+                hovertemplate=(
+                    f"<b>%{{x}}</b><br>{secondary_label}: "
+                    "%{y:+.1f}%<extra></extra>"
+                ),
+            )
+        )
+        frame_traces.append(dict(x=sxs, y=sys_, text=None))
+
+        # Referencia explícita del 0% de variación interanual.
+        fig.add_hline(
+            y=0,
+            yref="y2",
+            line_color="#98a2b3",
+            line_width=1.2,
+            line_dash="dash",
+            annotation_text="0%",
+            annotation_position="top left",
+            annotation_font=dict(size=10, color="#344054", family=CHART_FONT),
+            annotation_bgcolor="rgba(255,255,255,0.85)",
+        )
+        fig.update_layout(
+            yaxis2=dict(
+                title=dict(
+                    text=secondary_label,
+                    font=dict(size=11.5, color="#B45309"),
+                ),
+                overlaying="y",
+                side="right",
+                showgrid=False,
+                automargin=True,
+                zeroline=True,
+                zerolinecolor="#98a2b3",
+                zerolinewidth=1.2,
+                tickfont=dict(size=12, color="#B45309"),
+                tickformat="+.0f",
+                ticksuffix="%",
+                range=_secondary_range(sys_),
+            )
+        )
+
+    fig.update_layout(
+        template="plotly_white",
+        title=dict(
+            text=title,
+            font=dict(family=CHART_FONT, size=15, color=INK),
+            x=0.01,
+            xanchor="left",
+        ),
+        height=380,
+        margin=dict(l=10, r=16, t=84, b=10),
+        font=dict(family=CHART_FONT, size=12.5),
+        hovermode="x unified",
+        hoverlabel=dict(
+            bgcolor="white",
+            bordercolor=AXIS_LINE,
+            font=dict(family=CHART_FONT, size=12.5, color=INK),
+        ),
+        showlegend=False,
+        uirevision=f"{title}-{x}-{y}",
+    )
+    # Se usa update_layout para no pisar la configuración del eje secundario.
+    fig.update_layout(
+        xaxis=dict(
+            dtick=1,
+            showgrid=False,
+            zeroline=False,
+            automargin=True,
+            range=[min(xs) - 0.3, max(xs) + 0.3],
+            tickfont=dict(size=12.5, color="#344054"),
+            title=None,
+        ),
+        yaxis=dict(
+            gridcolor=GRID,
+            zeroline=False,
+            automargin=True,
+            range=_axis_range(ys, leave_room=bool(labels)),
+            tickformat="~s",
+            tickprefix=value_prefix,
+            tickfont=dict(size=12.5, color="#344054"),
+            title=dict(text=y_title, font=dict(size=12, color="#344054")),
         ),
     )
-    fig.update_layout(
-        title=dict(text=title, font=dict(size=15)),
-        xaxis_title="Año",
-        yaxis_title=y_title,
-        height=340,
-        margin=dict(l=10, r=10, t=55, b=10),
-        plot_bgcolor="white",
-        showlegend=False,
-    )
-    fig.update_xaxes(dtick=1, showgrid=False)
-    fig.update_yaxes(gridcolor="#e9ecef", zeroline=False)
+
+    # Botones de reproducción de la animación (arriba a la derecha).
+    if len(set(xs)) > 2:
+        fig.frames = _reveal_frames(frame_traces, sorted(set(xs)))
+        fig.update_layout(
+            updatemenus=[
+                dict(
+                    type="buttons",
+                    direction="left",
+                    x=1,
+                    xanchor="right",
+                    y=1.02,
+                    yanchor="bottom",
+                    showactive=False,
+                    pad=dict(t=0, r=0),
+                    bgcolor="rgba(255,255,255,0)",
+                    bordercolor="rgba(0,0,0,0)",
+                    font=dict(family=CHART_FONT, size=12, color=GRAY),
+                    buttons=[
+                        dict(
+                            label="▶",
+                            method="animate",
+                            args=[
+                                None,
+                                dict(
+                                    frame=dict(duration=130, redraw=True),
+                                    transition=dict(
+                                        duration=100, easing="cubic-in-out"
+                                    ),
+                                    fromcurrent=False,
+                                    mode="immediate",
+                                ),
+                            ],
+                        ),
+                    ],
+                )
+            ]
+        )
+
     if years:
         add_milestones(fig, years)
     return fig
+
+
+def render_chart(fig: go.Figure, key: str) -> None:
+    """Renderiza Plotly con zoom de rueda, tema propio y animación de entrada."""
+    st.plotly_chart(
+        fig,
+        width="stretch",
+        theme=None,
+        config=PLOTLY_CONFIG,
+        key=key,
+    )
 
 
 def bls_scatter_chart(df: pd.DataFrame) -> go.Figure:
@@ -398,23 +697,40 @@ def bls_scatter_chart(df: pd.DataFrame) -> go.Figure:
         },
     )
     fig.update_traces(
+        marker=dict(line=dict(width=1, color="white"), opacity=0.9),
         hovertemplate=(
             "<b>%{hovertext}</b><br>Exposición: %{x:.2f}<br>"
             "Empleo promedio: %{y:,.0f}<extra></extra>"
-        )
+        ),
     )
     fig.update_layout(
+        template="plotly_white",
         title=dict(
             text="BLS: exposición a IA y empleo promedio por ocupación",
-            font=dict(size=15),
+            font=dict(family=CHART_FONT, size=15, color=INK),
+            x=0.01,
+            xanchor="left",
         ),
-        height=430,
-        margin=dict(l=10, r=10, t=55, b=10),
-        plot_bgcolor="white",
-        legend_title_text="Grupo",
+        height=420,
+        margin=dict(l=10, r=16, t=84, b=10),
+        font=dict(family=CHART_FONT, size=12.5),
+        hovermode="closest",
+        hoverlabel=dict(
+            bgcolor="white",
+            bordercolor=AXIS_LINE,
+            font=dict(family=CHART_FONT, size=12.5, color=INK),
+        ),
+        legend=dict(
+            title=dict(text="Grupo", font=dict(size=11, color="#344054")),
+            font=dict(size=10.5),
+            bgcolor="rgba(0,0,0,0)",
+        ),
+        uirevision="bls-scatter",
     )
-    fig.update_xaxes(showgrid=False)
-    fig.update_yaxes(gridcolor="#e9ecef", zeroline=False)
+    fig.update_xaxes(showgrid=False, automargin=True,
+                     tickfont=dict(size=12.5, color="#344054"))
+    fig.update_yaxes(gridcolor=GRID, zeroline=False, automargin=True,
+                     tickfont=dict(size=12.5, color="#344054"))
     return fig
 
 
@@ -459,23 +775,40 @@ def so_scatter_chart(
         },
     )
     fig.update_traces(
+        marker=dict(line=dict(width=1, color="white"), opacity=0.9),
         hovertemplate=(
             "<b>%{hovertext}</b><br>Usa IA: %{x:.1f}%<br>"
             "Encuestados: %{y:,.0f}<extra></extra>"
-        )
+        ),
     )
     fig.update_layout(
+        template="plotly_white",
         title=dict(
             text="Stack Overflow: uso de IA y encuestados por rol",
-            font=dict(size=15),
+            font=dict(family=CHART_FONT, size=15, color=INK),
+            x=0.01,
+            xanchor="left",
         ),
-        height=430,
-        margin=dict(l=10, r=10, t=55, b=10),
-        plot_bgcolor="white",
-        legend_title_text="Grupo",
+        height=420,
+        margin=dict(l=10, r=16, t=84, b=10),
+        font=dict(family=CHART_FONT, size=12.5),
+        hovermode="closest",
+        hoverlabel=dict(
+            bgcolor="white",
+            bordercolor=AXIS_LINE,
+            font=dict(family=CHART_FONT, size=12.5, color=INK),
+        ),
+        legend=dict(
+            title=dict(text="Grupo", font=dict(size=11, color="#344054")),
+            font=dict(size=10.5),
+            bgcolor="rgba(0,0,0,0)",
+        ),
+        uirevision="so-scatter",
     )
-    fig.update_xaxes(ticksuffix="%", range=[0, 100], showgrid=False)
-    fig.update_yaxes(gridcolor="#e9ecef", zeroline=False)
+    fig.update_xaxes(ticksuffix="%", range=[0, 100], showgrid=False,
+                     automargin=True, tickfont=dict(size=12.5, color="#344054"))
+    fig.update_yaxes(gridcolor=GRID, zeroline=False, automargin=True,
+                     tickfont=dict(size=12.5, color="#344054"))
     return fig
 
 
@@ -1053,6 +1386,10 @@ st.caption(
     "de una encuesta global. Los encuestados no son empleo formal y nunca se "
     "suman a las cifras del BLS."
 )
+st.caption(
+    "🖱️ Rueda del mouse: zoom · doble clic: restablecer · ▶: reproducir la "
+    "animación del gráfico. Etiquetas: K = miles, M = millones."
+)
 
 st.subheader("Indicadores BLS — empleo oficial")
 b1, b2, b3, b4 = st.columns(4)
@@ -1161,19 +1498,20 @@ st.subheader("Empleo oficial y encuestados por año")
 left, right = st.columns(2)
 
 with left:
-    employment = bls_filtered.groupby("anio", as_index=False)["empleo_total"].sum()
-    # Calcular crecimiento interanual
-    employment_sorted = employment.sort_values("anio")
-    employment_sorted["empleo_lag"] = employment_sorted["empleo_total"].shift(1)
-    employment_sorted["pct_variacion"] = (
-        (employment_sorted["empleo_total"] - employment_sorted["empleo_lag"])
-        / employment_sorted["empleo_lag"]
-        * 100
+    employment = (
+        bls_filtered.groupby("anio", as_index=False)["empleo_total"]
+        .sum()
+        .sort_values("anio")
     )
-    employment_sorted = employment_sorted.dropna(subset=["pct_variacion"]).copy()
+    # Variación interanual (el primer año no tiene año previo).
+    employment_var = employment.copy()
+    employment_var["pct_variacion"] = (
+        employment_var["empleo_total"].pct_change(fill_method=None) * 100
+    )
+    employment_var = employment_var.dropna(subset=["pct_variacion"]).copy()
 
     fig = line_chart(
-        employment_sorted,
+        employment,
         "anio",
         "empleo_total",
         f"BLS: empleo IT {bls_first_year}–{bls_latest_year} "
@@ -1182,26 +1520,12 @@ with left:
         "Empleo",
         "Empleo",
         years=bls_years,
+        value_formatter=compact_int,
+        secondary=employment_var,
+        secondary_y="pct_variacion",
+        secondary_label="Variación interanual",
     )
-    # Añadir línea de variación interanual en eje secundario
-    fig.add_scatter(
-        x=employment_sorted["anio"],
-        y=employment_sorted["pct_variacion"],
-        mode="lines+markers",
-        name="Variación interanual %",
-        line=dict(color=SO_COLOR, dash="dash", width=2),
-        yaxis="y2",
-    )
-    fig.update_layout(
-        yaxis2=dict(
-            title="Variación interanual %",
-            overlaying="y",
-            side="right",
-            color=SO_COLOR,
-            showgrid=False,
-        ),
-    )
-    st.plotly_chart(fig, width="stretch", key="bls_employment")
+    render_chart(fig, "bls_employment")
     caption = "Empleo formal de las ocupaciones IT seleccionadas."
     if 2017 in bls_years:
         caption += " 2017 es una estimación por agregación estatal."
@@ -1226,8 +1550,9 @@ with right:
             "Encuestados",
             "Encuestados",
             years=so_years,
+            value_formatter=compact_int,
         )
-        st.plotly_chart(fig, width="stretch", key="so_respondents")
+        render_chart(fig, "so_respondents")
         st.caption(
             "Perfiles homologados a los grupos IT seleccionados. El total de "
             "la encuesta incluye además perfiles no IT; no es empleo formal."
@@ -1256,8 +1581,9 @@ with left:
         salary_title,
         value_prefix="US$ ",
         years=bls_years,
+        value_formatter=compact_money,
     )
-    st.plotly_chart(fig, width="stretch", key="bls_salary")
+    render_chart(fig, "bls_salary")
     st.caption(
         f"Mediana de los salarios medianos de las ocupaciones seleccionadas. "
         f"La serie real está expresada en USD constantes de {cpi_base_year} "
@@ -1288,8 +1614,9 @@ with right:
             "Salario mediano",
             value_prefix="US$ ",
             years=so_years,
+            value_formatter=compact_money,
         )
-        st.plotly_chart(fig, width="stretch", key="so_salary")
+        render_chart(fig, "so_salary")
         st.caption(
             "Empleados tiempo completo con salario válido. La serie comienza "
             "en 2019; se excluyen outliers fuera de [1.000; 1.000.000] USD."
@@ -1335,12 +1662,9 @@ else:
                         "Empleo",
                         "Empleo",
                         years=sorted(bls_group["anio"].unique()),
+                        value_formatter=compact_int,
                     )
-                    st.plotly_chart(
-                        fig,
-                        width="stretch",
-                        key=f"bls_emp_{group}",
-                    )
+                    render_chart(fig, f"bls_emp_{group}")
             with row1_right:
                 if so_group.empty:
                     st.info(
@@ -1362,12 +1686,9 @@ else:
                         "Encuestados",
                         "Encuestados",
                         years=sorted(so_group["anio"].unique()),
+                        value_formatter=compact_int,
                     )
-                    st.plotly_chart(
-                        fig,
-                        width="stretch",
-                        key=f"so_resp_{group}",
-                    )
+                    render_chart(fig, f"so_resp_{group}")
 
             row2_left, row2_right = st.columns(2)
             with row2_left:
@@ -1387,12 +1708,9 @@ else:
                         "Salario mediano",
                         value_prefix="US$ ",
                         years=sorted(bls_group["anio"].unique()),
+                        value_formatter=compact_money,
                     )
-                    st.plotly_chart(
-                        fig,
-                        width="stretch",
-                        key=f"bls_sal_{group}",
-                    )
+                    render_chart(fig, f"bls_sal_{group}")
             with row2_right:
                 group_salary_so = so_salary_sample(so_group)
                 if group_salary_so.empty:
@@ -1411,12 +1729,9 @@ else:
                         "Salario mediano",
                         value_prefix="US$ ",
                         years=sorted(group_salary_so["anio"].unique()),
+                        value_formatter=compact_money,
                     )
-                    st.plotly_chart(
-                        fig,
-                        width="stretch",
-                        key=f"so_sal_{group}",
-                    )
+                    render_chart(fig, f"so_sal_{group}")
 
             exp1, exp2 = st.columns(2)
             with exp1:
@@ -1476,11 +1791,7 @@ st.subheader("Exposición a IA y empleo (BLS) frente a uso de IA y encuestados (
 left, right = st.columns(2)
 
 with left:
-    st.plotly_chart(
-        bls_scatter_chart(bls_filtered),
-        width="stretch",
-        key="bls_scatter",
-    )
+    render_chart(bls_scatter_chart(bls_filtered), "bls_scatter")
     st.caption(
         "Cada punto es una ocupación. El tamaño representa el salario mediano."
     )
@@ -1493,9 +1804,7 @@ with right:
             "seleccionados (se releva desde 2023)."
         )
     else:
-        st.plotly_chart(
-            so_scatter, width="stretch", key="so_scatter"
-        )
+        render_chart(so_scatter, "so_scatter")
         st.caption(
             "Cada punto es un rol con al menos 25 encuestados. El eje X es "
             "uso declarado de IA, no la exposición del BLS. El tamaño "
