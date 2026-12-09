@@ -176,8 +176,8 @@ SO_FIELD_CANDIDATES = {
     "age": ["Age"],
     "education": ["EdLevel", "FormalEducation"],
     "employment": ["Employment", "EmploymentStatus"],
-    "years_pro": ["YearsCodePro", "YearsCodedJob", "WorkExp"],
-    "years_code": ["YearsCode", "YearsProgram"],
+    "years_pro": ["YearsCodePro", "YearsCodingProf", "YearsCodedJob", "WorkExp"],
+    "years_code": ["YearsCode", "YearsCoding", "YearsProgram"],
     "devtype": ["DevType", "DeveloperType"],
     "country": ["Country"],
     "currency": ["Currency"],
@@ -203,7 +203,7 @@ SO_YEAR_LAYOUTS = {
     },
     2018: {
         "id": "Respondent", "education": "FormalEducation", "employment": "Employment",
-        "years_pro": "YearsCodedJob", "devtype": "DevType", "country": "Country",
+        "years_pro": "YearsCodingProf", "years_code": "YearsCoding", "devtype": "DevType", "country": "Country",
         "currency": "Currency", "salary_usd": None, "salary_native": "Salary",
         "orgsize": "CompanySize",
     },
@@ -487,6 +487,8 @@ MIGRATIONS = [
     ("fact_empleo_salarial", "salario_anual_p75", "DECIMAL(14,2) NULL AFTER salario_anual_p25"),
     ("fact_empleo_salarial", "es_estimacion_salarial", "TINYINT(1) NOT NULL DEFAULT 0 AFTER salario_anual_p75"),
     ("fact_empleo_salarial", "metodo_estimacion", "VARCHAR(180) NULL AFTER es_estimacion_salarial"),
+    ("fact_so_respuesta", "es_empleado", "TINYINT(1) NOT NULL DEFAULT 0 AFTER tipo_empleo"),
+    ("fact_so_respuesta", "es_desempleado_buscando", "TINYINT(1) NOT NULL DEFAULT 0 AFTER es_empleado"),
 ]
 
 
@@ -540,7 +542,7 @@ def parse_experience_years(value) -> float | None:
     if raw is None:
         return None
     low = raw.lower()
-    if "less than 1" in low:
+    if "less than" in low:
         return 0.5
     match = re.search(r"(\d+(?:\.\d+)?)", raw)
     return float(match.group(1)) if match else None
@@ -679,6 +681,42 @@ def map_employment(raw: str | None) -> tuple[str | None, int]:
     if employed_token or low.strip() == "employed":
         return "Empleado (sin detalle)", 1
     return "Otro", 0
+
+
+def map_labor_situation(raw: str | None) -> tuple[int, int]:
+    """Clasifica la fuerza laboral encuestada desde ``Employment``.
+
+    Devuelve ``(es_empleado, es_desempleado_buscando)`` mutuamente excluyentes.
+    ``Employment`` es multiselección desde 2022 (partes separadas por ``;``):
+    si el encuestado marca cualquier trabajo (dependiente FT/PT, ``Employed``
+    a secas en 2025, o independiente/freelance) se lo cuenta como empleado,
+    aunque además sea estudiante o trabaje por cuenta propia. Solo si no
+    marca ningún trabajo y sí "Not employed, but looking for work" (en 2025,
+    "Not employed" sin detalle de búsqueda) se lo cuenta como desempleado.
+    Estudiantes sin empleo, jubilados, "not employed, and not looking",
+    "I prefer not to say", NA y vacíos quedan fuera de ambos grupos (0, 0):
+    el denominador empleados + desempleados reproduce una fuerza laboral
+    encuestada, no la población total de la encuesta.
+    """
+    raw = text(raw)
+    if raw is None:
+        return 0, 0
+    parts = [strip_accents(p).lower().strip() for p in raw.split(";")]
+    has_job = any(
+        p == "employed"
+        or p.startswith("employed ")
+        or p.startswith("employed,")
+        or "independent contractor" in p
+        or "self-employed" in p
+        for p in parts
+    )
+    if has_job:
+        return 1, 0
+    is_unemployed_seeking = any(
+        "not employed, but looking" in p or p == "not employed"
+        for p in parts
+    )
+    return (0, 1) if is_unemployed_seeking else (0, 0)
 
 
 def map_salary(value) -> tuple[float | None, float | None, int]:
@@ -1338,6 +1376,9 @@ def build_so_row(record, year, layout, cur, caches, fallback_id):
     employment, full_time = map_employment(
         record.get(layout["employment"]) if layout.get("employment") else None
     )
+    labor_employed, labor_unemployed = map_labor_situation(
+        record.get(layout["employment"]) if layout.get("employment") else None
+    )
     ai_select, ai_frequency = map_ai_select(
         record.get(layout["aiselect"]) if layout.get("aiselect") else None
     )
@@ -1375,7 +1416,7 @@ def build_so_row(record, year, layout, cur, caches, fallback_id):
         map_remote(record.get(layout["remote"]) if layout.get("remote") else None),
         map_org_size(record.get(layout["orgsize"]) if layout.get("orgsize") else None),
         map_icpm(record.get(layout["icpm"]) if layout.get("icpm") else None),
-        employment, full_time, professional_dev,
+        employment, labor_employed, labor_unemployed, full_time, professional_dev,
         ai_select, ai_frequency, ai_sentiment, ai_threat,
         map_age(record.get(layout["age"]) if layout.get("age") else None),
     )
@@ -1405,9 +1446,9 @@ def load_so_file(conn, year: int, path: Path, chunk_size: int = 25000) -> int:
         "lenguaje_key,base_datos_key,plataforma_key,id_respuesta,"
         "anios_experiencia,anios_programando,origen_experiencia,"
         "salario_usd_anual,salario_usd_anual_limpio,salario_es_outlier,moneda_original,"
-        "modalidad_trabajo,tamano_empresa,rol_ic_pm,tipo_empleo,es_empleado_tiempo_completo,"
+        "modalidad_trabajo,tamano_empresa,rol_ic_pm,tipo_empleo,es_empleado,es_desempleado_buscando,es_empleado_tiempo_completo,"
         "es_desarrollador_profesional,usa_ia,frecuencia_ia,sentimiento_ia,percibe_amenaza_ia,grupo_edad) "
-        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) "
+        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) "
         "ON DUPLICATE KEY UPDATE rol_so_key=VALUES(rol_so_key), educacion_key=VALUES(educacion_key), "
         "experiencia_key=VALUES(experiencia_key), industria_key=VALUES(industria_key), "
         "geografia_key=VALUES(geografia_key), lenguaje_key=VALUES(lenguaje_key), "
@@ -1417,6 +1458,7 @@ def load_so_file(conn, year: int, path: Path, chunk_size: int = 25000) -> int:
         "salario_usd_anual_limpio=VALUES(salario_usd_anual_limpio), salario_es_outlier=VALUES(salario_es_outlier), "
         "moneda_original=VALUES(moneda_original), modalidad_trabajo=VALUES(modalidad_trabajo), "
         "tamano_empresa=VALUES(tamano_empresa), rol_ic_pm=VALUES(rol_ic_pm), tipo_empleo=VALUES(tipo_empleo), "
+        "es_empleado=VALUES(es_empleado), es_desempleado_buscando=VALUES(es_desempleado_buscando), "
         "es_empleado_tiempo_completo=VALUES(es_empleado_tiempo_completo), "
         "es_desarrollador_profesional=VALUES(es_desarrollador_profesional), usa_ia=VALUES(usa_ia), "
         "frecuencia_ia=VALUES(frecuencia_ia), sentimiento_ia=VALUES(sentimiento_ia), "
