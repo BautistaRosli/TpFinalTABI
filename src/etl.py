@@ -27,24 +27,25 @@ ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_INPUT = ROOT
 
 # ---------------------------------------------------------------------
-# Carga de CPI-U para ajuste salarial a dólares de 2025
+# Carga de CPI-U para ajuste salarial
 # ---------------------------------------------------------------------
-CPI_DATA = {
-    2017: (245.120, 2.1),
-    2018: (251.107, 2.4),
-    2019: (255.657, 1.8),
-    2020: (258.811, 1.2),
-    2021: (270.970, 4.7),
-    2022: (292.655, 8.0),
-    2023: (304.702, 4.1),
-    2024: (313.689, 2.9),
-    2025: (321.943, 2.6),
-}
+def load_cpi_data(cursor, input_dir: Path):
+    """Carga cpi_us.csv en dim_tiempo de forma idempotente."""
+    candidates = [input_dir / "data" / "input" / "cpi_us.csv", input_dir / "cpi_us.csv"]
+    cpi_path = next((path for path in candidates if path.exists()), None)
+    if cpi_path is None:
+        raise FileNotFoundError("No se encontró data/input/cpi_us.csv")
 
+    cpi = pd.read_csv(cpi_path)
+    required = {"anio", "cpi_u_avg", "inflacion_anual_pct"}
+    missing = required - set(cpi.columns)
+    if missing:
+        raise ValueError(f"cpi_us.csv no contiene las columnas: {sorted(missing)}")
 
-def load_cpi_data(cursor):
-    """Carga los datos de CPI-U en dim_tiempo. Idempotente: ON DUPLICATE KEY UPDATE."""
-    for anio, (cpi_prom, inflacion) in CPI_DATA.items():
+    for row in cpi.itertuples(index=False):
+        anio = int(row.anio)
+        cpi_prom = float(row.cpi_u_avg)
+        inflacion = float(row.inflacion_anual_pct)
         cursor.execute(
             "INSERT INTO dim_tiempo(tiempo_key,anio,decada,periodo_tipo,cpi_u_avg,inflacion_anual_pct) "
             "VALUES (%s,%s,%s,'Historico',%s,%s) "
@@ -1471,7 +1472,7 @@ def main():
     conn.commit()
     print("Dimensiones estáticas sembradas.", flush=True)
 
-    load_cpi_data(conn.cursor())
+    load_cpi_data(conn.cursor(), args.input_dir)
     print("Datos CPI-U cargados.", flush=True)
 
     total_oesm = 0

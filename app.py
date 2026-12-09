@@ -29,21 +29,6 @@ st.set_page_config(
 BLS_COLOR = "#1f77b4"
 SO_COLOR = "#e07a1f"
 
-# Datos CPI-U del BLS (Base 2025: CPI 2025 = 321.943)
-# Fuente: BLS CPI-U annual average. Usamos base 2025 para salarios reales.
-CPI_U = {
-    2017: 245.120,
-    2018: 251.107,
-    2019: 255.657,
-    2020: 258.811,
-    2021: 270.970,
-    2022: 292.655,
-    2023: 304.702,
-    2024: 313.689,
-    2025: 321.943,  # CPI-U 2025 (base para salarios reales)
-}
-
-CPI_RATIO_2025 = {y: CPI_U[2025] / CPI_U[y] for y in sorted(CPI_U.keys())}
 GROUP_ORDER = [
     "Desarrollo y software",
     "Datos e IA",
@@ -132,10 +117,12 @@ def _connect():
 @st.cache_data(ttl=300)
 def load_bls() -> pd.DataFrame:
     query = """
-        SELECT anio, codigo_ocupacion, nombre_ocupacion, grupo_ocupacional,
+        SELECT v.anio, v.codigo_ocupacion, v.nombre_ocupacion, v.grupo_ocupacional,
                nivel_exposicion, puntaje_exposicion_ia, empleo_total,
-               salario_anual_mediano, es_estimacion_salarial
-        FROM vw_evolucion_empleo_it
+               salario_anual_mediano, es_estimacion_salarial,
+               t.cpi_u_avg, t.inflacion_anual_pct
+        FROM vw_evolucion_empleo_it v
+        JOIN dim_tiempo t ON t.anio = v.anio
     """
     conn = _connect()
     try:
@@ -146,7 +133,13 @@ def load_bls() -> pd.DataFrame:
     df["anio"] = pd.to_numeric(df["anio"], errors="coerce")
     df = df.dropna(subset=["anio"]).copy()
     df["anio"] = df["anio"].astype(int)
-    for col in ["puntaje_exposicion_ia", "empleo_total", "salario_anual_mediano"]:
+    for col in [
+        "puntaje_exposicion_ia",
+        "empleo_total",
+        "salario_anual_mediano",
+        "cpi_u_avg",
+        "inflacion_anual_pct",
+    ]:
         df[col] = pd.to_numeric(df[col], errors="coerce")
     return df
 
@@ -223,14 +216,24 @@ def growth_label(value) -> str:
     return f"{sign}{value:.1f}%"
 
 
-def adjust_salary_for_inflation(salario_nominal: float, anio: int) -> float:
+def adjust_salary_for_inflation(
+    salario_nominal: float,
+    anio: int,
+    cpi_by_year: dict[int, float],
+    base_cpi: float,
+) -> float:
     """
-    Ajusta un salario nominal a dólares de 2025 usando CPI-U.
-    Fórmula: salario_real = salario_nominal * (cpi_2025 / cpi_anio)
+    Ajusta un salario nominal a dólares constantes del último año disponible.
+    Fórmula: salario_real = salario_nominal * (CPI_base / CPI_año).
     """
-    if pd.isna(salario_nominal) or anio not in CPI_RATIO_2025:
+    if (
+        pd.isna(salario_nominal)
+        or anio not in cpi_by_year
+        or pd.isna(base_cpi)
+        or cpi_by_year[anio] <= 0
+    ):
         return float("nan")
-    return salario_nominal * CPI_RATIO_2025[anio]
+    return salario_nominal * (base_cpi / cpi_by_year[anio])
 
 
 def so_salary_sample(df: pd.DataFrame) -> pd.DataFrame:
@@ -532,6 +535,19 @@ if so_raw.empty:
         "Los gráficos comparativos de esa fuente quedarán vacíos."
     )
 
+cpi_by_year = (
+    bls_raw[["anio", "cpi_u_avg"]]
+    .dropna()
+    .drop_duplicates("anio")
+    .set_index("anio")["cpi_u_avg"]
+    .to_dict()
+)
+if not cpi_by_year:
+    st.error("No hay CPI-U cargado en dim_tiempo; no se puede calcular salario real.")
+    st.stop()
+cpi_base_year = max(cpi_by_year)
+cpi_base = cpi_by_year[cpi_base_year]
+
 available_groups = ordered_groups(bls_raw["grupo_ocupacional"])
 available_levels = sorted(bls_raw["nivel_exposicion"].dropna().unique())
 available_years = sorted(bls_raw["anio"].unique())
@@ -559,9 +575,9 @@ with st.sidebar:
     )
     salary_adj_toggle = st.radio(
         "Ajuste salarial",
-        ["Nominal (USD corrientes)", "Real (USD constantes 2025)"],
-        index=0,
-        help="Nominal: salarios en dólares corrientes. Real: ajustado por CPI-U a dólares de 2025.",
+        ["Nominal (USD corrientes)", f"Real (USD constantes {cpi_base_year})"],
+        index=1,
+        help=f"Nominal: salarios en dólares corrientes. Real: ajustado por CPI-U a dólares de {cpi_base_year}.",
     )
 
 if not years or not groups or not levels:
@@ -573,9 +589,11 @@ if bls_filtered.empty:
     st.warning("No hay registros BLS para los filtros seleccionados.")
     st.stop()
 
-# Ajustar salarios a dólares de 2025 usando CPI-U (base 2025)
-bls_filtered["salario_real_2025"] = bls_filtered.apply(
-    lambda row: adjust_salary_for_inflation(row["salario_anual_mediano"], row["anio"]),
+# Ajustar salarios al último año disponible usando el CPI-U de dim_tiempo.
+bls_filtered["salario_real"] = bls_filtered.apply(
+    lambda row: adjust_salary_for_inflation(
+        row["salario_anual_mediano"], row["anio"], cpi_by_year, cpi_base
+    ),
     axis=1,
 )
 bls_filtered["salario_nominal"] = bls_filtered["salario_anual_mediano"]
@@ -599,7 +617,7 @@ bls_growth = (
     else None
 )
 
-# Variación nominal (salario_anual_mediano) y real (salario_real_2025)
+# Variación nominal (salario_anual_mediano) y real (salario_real)
 bls_salary_nominal_latest = bls_latest["salario_anual_mediano"].median()
 bls_salary_nominal_first = bls_first["salario_anual_mediano"].median()
 bls_salary_nominal_change = (
@@ -608,8 +626,8 @@ bls_salary_nominal_change = (
     else None
 )
 
-bls_salary_real_latest = bls_latest["salario_real_2025"].median()
-bls_salary_real_first = bls_first["salario_real_2025"].median()
+bls_salary_real_latest = bls_latest["salario_real"].median()
+bls_salary_real_first = bls_first["salario_real"].median()
 bls_salary_real_change = (
     ((bls_salary_real_latest / bls_salary_real_first) - 1) * 100
     if bls_salary_real_first
@@ -683,7 +701,7 @@ if bls_salary_real_first is not None and not pd.isna(bls_salary_real_first):
         delta=fmt_pct(bls_salary_nominal_change, signed=True)
         + " nominal / "
         + fmt_pct(bls_salary_real_change, signed=True)
-        + " real (2025 CPI-U)",
+        + f" real ({cpi_base_year} CPI-U)",
     )
 else:
     b2.metric(
@@ -710,12 +728,20 @@ else:
     s1.metric(f"Encuestados IT ({so_latest_year})", fmt_int(so_respondents_latest))
 
     # Salario SO: ajustar a dólares de 2025 usando CPI-U
-    so_salary_real_latest = adjust_salary_for_inflation(so_salary_latest, so_latest_year) if not pd.isna(
-        so_salary_latest
-    ) else float("nan")
-    so_salary_real_first = adjust_salary_for_inflation(so_salary_first, so_first_year) if not pd.isna(
-        so_salary_first
-    ) and so_first_year else float("nan")
+    so_salary_real_latest = (
+        adjust_salary_for_inflation(
+            so_salary_latest, so_latest_year, cpi_by_year, cpi_base
+        )
+        if not pd.isna(so_salary_latest)
+        else float("nan")
+    )
+    so_salary_real_first = (
+        adjust_salary_for_inflation(
+            so_salary_first, so_first_year, cpi_by_year, cpi_base
+        )
+        if not pd.isna(so_salary_first) and so_first_year
+        else float("nan")
+    )
 
     so_salary_nominal_change_fmt = fmt_pct(so_salary_change, signed=True) if so_salary_change else "—"
     so_salary_real_change_fmt = (
@@ -729,7 +755,7 @@ else:
         money(so_salary_latest),
         delta=(
             f"{so_salary_nominal_change_fmt} nominal / "
-            f"{so_salary_real_change_fmt} real (2025 CPI-U)"
+            f"{so_salary_real_change_fmt} real ({cpi_base_year} CPI-U)"
             if so_salary_real_first is not None and not pd.isna(so_salary_real_first)
             else so_salary_nominal_change_fmt + " nominal"
         ),
@@ -849,25 +875,29 @@ st.subheader("Salario mediano por año")
 left, right = st.columns(2)
 
 with left:
-    salary = bls_filtered.groupby("anio", as_index=False)[
-        "salario_anual_mediano"
-    ].median()
+    use_real_salary = salary_adj_toggle.startswith("Real")
+    salary_column = "salario_real" if use_real_salary else "salario_anual_mediano"
+    salary = bls_filtered.groupby("anio", as_index=False)[salary_column].median()
+    salary_title = "Salario mediano real" if use_real_salary else "Salario mediano nominal"
+    salary_change = bls_salary_real_change if use_real_salary else bls_salary_nominal_change
     fig = line_chart(
         salary,
         "anio",
-        "salario_anual_mediano",
-        f"BLS: salario mediano {bls_first_year}–{bls_latest_year} "
-        f"({growth_label(bls_salary_nominal_change)} en el período)",
+        salary_column,
+        f"BLS: {salary_title.lower()} {bls_first_year}–{bls_latest_year} "
+        f"({growth_label(salary_change)} en el período)",
         BLS_COLOR,
         "US$",
-        "Salario mediano",
+        salary_title,
         value_prefix="US$ ",
         years=bls_years,
     )
     st.plotly_chart(fig, width="stretch", key="bls_salary")
     st.caption(
-        "Mediana de los salarios medianos de las ocupaciones seleccionadas. "
-        "Si 2017 está en la selección, su salario es estimado."
+        f"Mediana de los salarios medianos de las ocupaciones seleccionadas. "
+        f"La serie real está expresada en USD constantes de {cpi_base_year} "
+        "según el CPI-U anual de dim_tiempo. Si 2017 está en la selección, "
+        "su salario es estimado."
     )
 
 with right:
