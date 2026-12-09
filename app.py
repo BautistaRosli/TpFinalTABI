@@ -557,6 +557,12 @@ with st.sidebar:
         "específicos del BLS; Stack Overflow se compara por grupo homologado. "
         "El filtro de país aplica solo a Stack Overflow."
     )
+    salary_adj_toggle = st.radio(
+        "Ajuste salarial",
+        ["Nominal (USD corrientes)", "Real (USD constantes 2025)"],
+        index=0,
+        help="Nominal: salarios en dólares corrientes. Real: ajustado por CPI-U a dólares de 2025.",
+    )
 
 if not years or not groups or not levels:
     st.warning("Seleccioná al menos un año, un grupo y un nivel de exposición.")
