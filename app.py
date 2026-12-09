@@ -67,21 +67,6 @@ st.markdown(
 
 
 
-# Datos CPI-U del BLS (Base 2025: CPI 2025 = 321.943)
-# Fuente: BLS CPI-U annual average. Usamos base 2025 para salarios reales.
-CPI_U = {
-    2017: 245.120,
-    2018: 251.107,
-    2019: 255.657,
-    2020: 258.811,
-    2021: 270.970,
-    2022: 292.655,
-    2023: 304.702,
-    2024: 313.689,
-    2025: 321.943,  # CPI-U 2025 (base para salarios reales)
-}
-
-CPI_RATIO_2025 = {y: CPI_U[2025] / CPI_U[y] for y in sorted(CPI_U.keys())}
 GROUP_ORDER = [
     "Desarrollo y software",
     "Datos e IA",
@@ -95,6 +80,7 @@ GROUP_ORDER = [
     "Infraestructura y redes",
     "Ciberseguridad",
     "Soporte técnico",
+    "Data Entry",
     "Análisis y arquitectura",
     "Otros IT",
 ]
@@ -105,6 +91,7 @@ GROUP_COLORS = {
     "Infraestructura y redes": "#16A085",
     "Ciberseguridad": "#C0392B",
     "Soporte técnico": "#F39C12",
+    "Data Entry": "#6C757D",
     "Análisis y arquitectura": "#2980B9",
     "Otros IT": "#7F8C8D",
     "Gestión IT": "#34495E",
@@ -244,6 +231,7 @@ GROUP_ORDER = [
     "Infraestructura y redes",
     "Ciberseguridad",
     "Soporte técnico",
+    "Data Entry",
     "Análisis y arquitectura",
     "Otros IT",
 ]

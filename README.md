@@ -77,9 +77,9 @@ python src/etl.py --input-dir C:\datos\oesm --years 2017-2025
 
 El proceso es idempotente: vuelve a cargar las mismas claves naturales mediante `INSERT ... ON DUPLICATE KEY UPDATE`.
 
-El filtro de ocupaciones BLS toma únicamente el grupo SOC 15 (*Computer and Mathematical Occupations*): se cargan las filas detalladas cuyo `OCC_CODE` comienza con `15-`. También se excluyen las filas jerárquicas `major`, `minor` y `broad`, porque sus valores ya contienen la suma de ocupaciones detalladas y producirían doble conteo.
+El filtro de ocupaciones BLS toma las filas detalladas del grupo SOC 15 (*Computer and Mathematical Occupations*) y la ocupación SOC `43-9021` (*Data Entry Keyers*), que se mantiene en el grupo independiente `Data Entry`. También se excluyen las filas jerárquicas `major`, `minor` y `broad`, porque sus valores ya contienen la suma de ocupaciones detalladas y producirían doble conteo.
 
-Esta regla reemplaza las listas SOC anuales y deja fuera las ocupaciones de otros sectores, por ejemplo `11-3021` (gerencia de sistemas), `17-2061` (ingeniería de hardware), `43-9011`/`43-9021` (operadores y captura de datos), `49-2011` (reparación de equipos) y `51-9161` (operadores CNC). El código escrito como `15-ค199` se interpreta como `15-1199`, que es el código SOC válido para `Computer Occupations, All Other`.
+Esta regla reemplaza las listas SOC anuales y deja fuera las ocupaciones de otros sectores, por ejemplo `11-3021` (gerencia de sistemas), `17-2061` (ingeniería de hardware), `43-9011` (operadores de computadora), `49-2011` (reparación de equipos) y `51-9161` (operadores CNC). El código escrito como `15-ค199` se interpreta como `15-1199`, que es el código SOC válido para `Computer Occupations, All Other`.
 
 Los archivos de Stack Overflow (`results{año}.csv`) se cargan completos: todas las filas de encuestados entran al hecho `fact_so_respuesta`, sin filtrar por rol ni por industria. Así se conserva la muestra completa para comparar roles IT con otros perfiles y con la población encuestada.
 

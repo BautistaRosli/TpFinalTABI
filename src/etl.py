@@ -75,11 +75,10 @@ IT_RULES = {
 }
 
 # Alcance IT del BLS: se cargan únicamente las ocupaciones detalladas del
-# grupo SOC 15 (Computer and Mathematical Occupations), es decir, aquellas
-# cuyo OCC_CODE comienza con "15-". Así se excluyen ocupaciones de otros
-# sectores (gerencia 11-*, hardware 17-*, soporte administrativo 43-*, etc.)
-# sin depender de listas anuales que cambian entre ediciones del OESM.
+# grupo SOC 15 (Computer and Mathematical Occupations) y la ocupación
+# 43-9021 (Data Entry Keyers), que se analiza como grupo independiente.
 IT_OCC_PREFIX = "15-"
+ADDITIONAL_INCLUDED_CODES = {"43-9021"}
 
 # Grupos de negocio por código SOC (evita depender del título y de sus
 # variaciones entre ediciones del OESM).
@@ -127,7 +126,7 @@ SOC_GROUPS = {
     "15-2099": "Datos e IA",
     "17-2061": "Hardware",
     "43-9011": "Soporte técnico",
-    "43-9021": "Soporte técnico",
+    "43-9021": "Data Entry",
     "49-2011": "Soporte técnico",
     "51-9161": "Otros IT",
 }
@@ -895,8 +894,11 @@ def read_oesm(path: Path, year: int) -> pd.DataFrame:
         .str.replace("15-ค199", "15-1199", regex=False)
         .str.replace("15–1199", "15-1199", regex=False)
     )
-    # Solo ocupaciones IT: el código SOC debe pertenecer al grupo 15.
-    df = df[df["OCC_CODE"].str.startswith(IT_OCC_PREFIX)].copy()
+    # Solo ocupaciones incluidas: grupo SOC 15 más 43-9021 (Data Entry).
+    df = df[
+        df["OCC_CODE"].str.startswith(IT_OCC_PREFIX)
+        | df["OCC_CODE"].isin(ADDITIONAL_INCLUDED_CODES)
+    ].copy()
 
     if national_from_states:
         df["TOT_EMP_NUM"] = pd.to_numeric(df["TOT_EMP"].map(as_number), errors="coerce").fillna(0)

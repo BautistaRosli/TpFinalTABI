@@ -69,7 +69,7 @@ Respetá el diseño dimensional definido en `sql/01_schema.sql`:
 
 Al modificar o auditar `src/etl.py` o `app.py`, cumplí estrictamente estas reglas:
 
-1. **Prevención de doble conteo (BLS):** Excluir siempre las filas jerárquicas `major`, `minor` y `broad`. Cargar únicamente las ocupaciones detalladas del grupo SOC 15 (*Computer and Mathematical Occupations*), es decir, cuyo `OCC_CODE` comienza con `15-`. Quedan fuera los códigos de otros grupos (por ejemplo `11-3021`, `17-2061`, `43-9011`, `43-9021`, `49-2011`, `51-9161`). Normalizar el error de origen `15-ค199` → `15-1199` (*Computer Occupations, All Other*).
+1. **Prevención de doble conteo (BLS):** Excluir siempre las filas jerárquicas `major`, `minor` y `broad`. Cargar las ocupaciones detalladas del grupo SOC 15 (*Computer and Mathematical Occupations*) y la excepción `43-9021` (*Data Entry Keyers*), que debe permanecer en el grupo independiente `Data Entry`. Quedan fuera los códigos de otros grupos (por ejemplo `11-3021`, `17-2061`, `43-9011`, `49-2011`, `51-9161`). Normalizar el error de origen `15-ค199` → `15-1199` (*Computer Occupations, All Other*).
 
 
 2. **Salvedad metodológica de 2017 (BLS):** `state_M2017_dl.xlsx` trae datos por estado y no fila nacional. El ETL agrega el empleo estatal y calcula salarios medios ponderados por empleo. **En el dashboard y en cualquier análisis, los salarios de 2017 deben señalarse explícitamente como estimación.**
